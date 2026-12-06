@@ -68,7 +68,7 @@ Scan sequence:
  │   RJ45 10/100 ───────────────── VLP-16 Ethernet (direct)       │
  │   UART1 TX/RX + RTS ── MAX3483 (DE/RE) ── RS485 A/B ── MKS 42D │
  │   GPIO ── scan button (to GND, internal pull-up)               │
- │   GPIO ── status indicator (Q)                                 │
+ │   GPIO ── button LED (common +, R/G/B active low)              │
  │   microSD (SDIO 3.0) ── raw scans                              │
  │   ESP32-C6 (on board) ── WiFi: hotspot + home network          │
  └────────────────────────────────────────────────────────────────┘
@@ -140,9 +140,9 @@ firmware/vlp_head/
                       reads the VLP's return mode for the scan header
     rawlog/           PSRAM rings -> SD writer (64 KB aligned writes),
                       pcap format, crash-safe footer, scan.json
-    ui_button_led/    button: press = start a scan, nothing else;
-                      indicator driver behind a small interface so a
-                      WS2812 ring or plain LEDs can be swapped in (Q)
+    ui_button_led/    button: press = start a scan, hold = release stall;
+                      LED blink patterns (was: WS2812 ring; replaced
+                      by the lit button, 2026-12-06)
     webui/            HTTP over WiFi: the small phone page + a JSON API
     netcfg/           WiFi: own hotspot + join home WiFi (AP+STA)
     settings/         settings in NVS; calibration counters
@@ -273,6 +273,11 @@ are saved; the onboard button starts the next scan.
 
 2026-12-06: calibration scan is one turn at **2 RPM (30 s)** (smoother on
 the stepper); code goes straight onto main.
+
+2026-12-06 (later): the indicator is the **start button's own LED**
+(common positive, active-low GPIOs, blink patterns per state) instead of a
+WS2812 ring. **Holding the button 1.5 s releases a stall**; a short press
+still starts a scan. See WIRING.md.
 
 ## Code as built (first version, 2026-12-06)
 

@@ -1,6 +1,5 @@
 dependencies:
   idf: ">=5.5"
-  espressif/led_strip: "^3.0.0"
   # WiFi through the on-board ESP32-C6 (SDIO). The C6 must run esp_hosted
   # slave firmware; see docs/esp32p4/BRINGUP.md.
   espressif/esp_wifi_remote: "*"

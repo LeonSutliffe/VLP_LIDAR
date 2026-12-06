@@ -13,9 +13,15 @@ menu "VLP_LIDAR"
         config VLP_BUTTON_GPIO
             int "Start button (to GND, internal pull-up)"
             default 46
-        config VLP_LED_GPIO
-            int "Status indicator WS2812 data"
+        config VLP_LED_RED_GPIO
+            int "Button LED red cathode (-1 = not fitted)"
             default 47
+        config VLP_LED_GREEN_GPIO
+            int "Button LED green cathode (-1 = not fitted)"
+            default 48
+        config VLP_LED_BLUE_GPIO
+            int "Button LED blue cathode (-1 = not fitted)"
+            default 20
         config VLP_BATTERY_GPIO
             int "Battery divider (ADC1 pin), -1 = none"
             default 21
@@ -39,13 +45,10 @@ menu "VLP_LIDAR"
             default 100
     endmenu
 
-    menu "Status indicator"
-        config VLP_LED_COUNT
-            int "Number of WS2812 LEDs (0 = no indicator)"
-            default 12
-        config VLP_LED_BRIGHTNESS
-            int "Brightness 0-255"
-            default 40
+    menu "Button"
+        config VLP_LONG_PRESS_MS
+            int "Long press (release stall) after this many ms"
+            default 1500
     endmenu
 
     menu "Battery"

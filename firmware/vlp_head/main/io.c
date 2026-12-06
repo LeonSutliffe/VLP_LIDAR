@@ -1,4 +1,4 @@
-// Start button, status indicator (WS2812 ring/strip) and battery voltage.
+// Start button with its built-in LED, and battery voltage.
 #include <math.h>
 #include <string.h>
 #include "driver/gpio.h"
@@ -9,13 +9,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "led_strip.h"
 #include "sdkconfig.h"
 #include "vlp_head.h"
 
 static const char *TAG = "io";
 
-static led_strip_handle_t s_strip;
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali;
 static adc_channel_t s_chan;
@@ -65,101 +63,114 @@ static void battery_sample(void)
     s_batt_mv = s_batt_mv ? (s_batt_mv * 3 + mv) / 4 : mv;   // light smoothing
 }
 
-// ---------- indicator ----------
-static void fill(uint8_t r, uint8_t g, uint8_t b)
+// ---------- indicator: the start button's built-in LED ----------
+// Common positive (anode to 3.3 V), each colour's cathode to a GPIO through a
+// resistor: GPIO low = on. Works with one colour fitted too: every state has
+// its own blink pattern, colour is extra.
+enum { R = 1, G = 2, B = 4 };
+static const int s_led_pins[3] = {CONFIG_VLP_LED_RED_GPIO, CONFIG_VLP_LED_GREEN_GPIO, CONFIG_VLP_LED_BLUE_GPIO};
+
+static void led_set(int colours)
 {
-    for (int i = 0; i < CONFIG_VLP_LED_COUNT; i++) led_strip_set_pixel(s_strip, i, r, g, b);
+    for (int i = 0; i < 3; i++)
+        if (s_led_pins[i] >= 0) gpio_set_level(s_led_pins[i], (colours & (1 << i)) ? 0 : 1);
 }
 
-static uint8_t sc8(int v) { return (uint8_t)(v * CONFIG_VLP_LED_BRIGHTNESS / 255); }
+// Pattern: 16 steps of 100 ms (1.6 s loop), bit set = LED on.
+#define P_SOLID      0xFFFF
+#define P_SLOW       0xFF00   // 0.8 s on / 0.8 s off
+#define P_FAST       0xCCCC   // 2.5 Hz
+#define P_FLICKER    0xAAAA   // 5 Hz
+#define P_DOUBLE     0xA000   // two short blinks, pause
+#define P_SOLID_GAP  0xFFFE   // on with a short gap each loop
+#define P_TRIPLE     0xA800   // three short blinks, pause
 
-static void indicator_draw(uint32_t frame)
+static void indicator_draw(uint32_t step)
 {
-    if (!s_strip) return;
     scan_status_t st;
     scan_get_status(&st);
-    bool blink = (frame / 10) % 2;              // 1 Hz at 20 fps
-    float pulse = 0.5f + 0.5f * sinf(frame * 0.15f);
+    uint16_t pat;
+    int col;
     switch (st.state) {
     case SCAN_PRECHECK:
-        fill(sc8(255), sc8(255), sc8(255));
+        pat = P_SOLID; col = R | G | B;                         // white
         break;
     case SCAN_SPINUP:
     case SCAN_RUNNING:
-    case SCAN_SPINDOWN: {
-        // Progress around the ring; blue for scans, purple for calibration.
-        int lit = (int)(st.progress * CONFIG_VLP_LED_COUNT + 0.999f);
-        for (int i = 0; i < CONFIG_VLP_LED_COUNT; i++) {
-            bool on = i < lit || (i == lit && blink);
-            if (st.calibration_scan) led_strip_set_pixel(s_strip, i, on ? sc8(160) : 0, 0, on ? sc8(255) : 0);
-            else led_strip_set_pixel(s_strip, i, 0, on ? sc8(60) : 0, on ? sc8(255) : 0);
-        }
+    case SCAN_SPINDOWN:
+        pat = P_SLOW; col = st.calibration_scan ? (R | B) : B;  // blue, purple for calibration
         break;
-    }
     case SCAN_ENCODER_CAL:
-        fill(sc8((int)(160 * pulse)), 0, sc8((int)(255 * pulse)));
+        pat = P_FAST; col = R | B;
         break;
     case SCAN_DONE:
-        if (!strcmp(st.last_result, "warn")) fill(sc8(255), sc8(120), 0);
-        else if (!strcmp(st.last_result, "fail")) fill(blink ? sc8(255) : 0, 0, 0);
-        else fill(0, sc8(255), 0);
+        if (!strcmp(st.last_result, "warn")) { pat = P_TRIPLE; col = R | G; }   // amber triple
+        else if (!strcmp(st.last_result, "fail")) { pat = P_FLICKER; col = R; }
+        else { pat = P_SOLID; col = G; }
         break;
     case SCAN_FAULT:
-        fill(blink ? sc8(255) : 0, 0, 0);
+        pat = st.stalled ? P_DOUBLE : P_FLICKER; col = R;      // stalled: hold button to release
         break;
     case SCAN_IDLE:
     default:
-        if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_WARN_MV && blink) fill(sc8(255), 0, 0);
-        else if (st.ready && scan_calibration_stale()) fill(sc8(255), sc8(120), 0);   // ready, calibration due
-        else if (st.ready) fill(0, sc8(255), 0);
-        else fill(sc8((int)(255 * pulse)), sc8((int)(120 * pulse)), 0);          // not ready: amber pulse
+        if (st.stalled) { pat = P_DOUBLE; col = R; }
+        else if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_WARN_MV) { pat = P_SLOW; col = R; }
+        else if (!st.ready) { pat = P_FAST; col = R | G; }                       // amber: not ready
+        else if (scan_calibration_stale()) { pat = P_SOLID_GAP; col = R | G; }   // ready, calibration due
+        else { pat = P_SOLID; col = G; }                                         // ready
         break;
     }
-    led_strip_refresh(s_strip);
+    led_set((pat >> (15 - (step % 16))) & 1 ? col : 0);
 }
 
 static void indicator_init(void)
 {
-    if (CONFIG_VLP_LED_COUNT <= 0) return;
-    led_strip_config_t cfg = {
-        .strip_gpio_num = CONFIG_VLP_LED_GPIO,
-        .max_leds = CONFIG_VLP_LED_COUNT,
-        .led_model = LED_MODEL_WS2812,
-    };
-    led_strip_rmt_config_t rmt = {.resolution_hz = 10 * 1000 * 1000};
-    if (led_strip_new_rmt_device(&cfg, &rmt, &s_strip) != ESP_OK) {
-        ESP_LOGW(TAG, "no indicator");
-        s_strip = NULL;
-        return;
+    for (int i = 0; i < 3; i++) {
+        if (s_led_pins[i] < 0) continue;
+        gpio_set_level(s_led_pins[i], 1);   // off before it becomes an output
+        gpio_set_direction(s_led_pins[i], GPIO_MODE_OUTPUT);
     }
-    led_strip_clear(s_strip);
 }
 
-// ---------- task: button (debounced), indicator at 20 fps, battery at 2 Hz ----------
+// ---------- task: button, indicator, battery ----------
+// Short press (released before the long-press time) starts a scan; holding
+// it for the long-press time releases a motor stall instead.
 static void io_task(void *arg)
 {
     int stable = 1, count = 0;
-    uint32_t frame = 0;
+    int64_t pressed_at = 0;
+    bool long_done = false;
+    uint32_t tick = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(50));
-        frame++;
+        tick++;
         int lvl = gpio_get_level(CONFIG_VLP_BUTTON_GPIO);
+        int64_t now = esp_timer_get_time();
         if (lvl != stable) {
             if (++count >= 2) {          // 100 ms stable
                 stable = lvl;
                 count = 0;
                 if (stable == 0) {
+                    pressed_at = now;
+                    long_done = false;
+                } else if (pressed_at && !long_done) {
                     ESP_LOGI(TAG, "button: start scan");
-                    scan_command(CMD_START);   // press = start, nothing else
+                    scan_command(CMD_START);
                 }
             }
         } else {
             count = 0;
         }
-        indicator_draw(frame);
-        if (frame % 10 == 0) {
+        if (stable == 0 && !long_done && pressed_at &&
+            now - pressed_at >= (int64_t)CONFIG_VLP_LONG_PRESS_MS * 1000) {
+            long_done = true;
+            ESP_LOGI(TAG, "button held: release stall");
+            scan_command(CMD_RELEASE_STALL);
+        }
+        if (tick % 2 == 0) indicator_draw(tick / 2);   // 100 ms steps
+        if (tick % 10 == 0) {
             battery_sample();
-            if (rawlog_active() && frame % 200 == 0) {
+            if (rawlog_active() && tick % 200 == 0) {
                 uint32_t mv = s_batt_mv;
                 rawlog_record(esp_timer_get_time(), REC_BATTERY, &mv, 4);
             }
