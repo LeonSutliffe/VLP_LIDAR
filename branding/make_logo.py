@@ -54,14 +54,15 @@ GLYPHS = {
 }
 
 
-def dissolve(word, ox, oy, k, gid, solid_from, seed, gap=18, rmax=2.9, rmin=0.7,
-             tries=40000, keep0=0.25):
-    """solid_from: x (glyph units) where the solid part starts."""
+def layout(word, solid_from, seed, gap=18, rmax=2.9, rmin=0.7, tries=40000, keep0=0.25):
+    """Pure geometry in glyph units (y down). Returns (glyphs, total_width, edge, dots):
+    glyphs = [(path_fn, inside_fn, x_offset, char)], edge = ragged left edge of the
+    solid part [(x, y)], dots = [(x, y, r)]."""
     random.seed(seed)
     gl, x = [], 0
     for ch in word:
         p, ins, w = GLYPHS[ch]
-        gl.append((p, ins, x))
+        gl.append((p, ins, x, ch))
         x += w + gap
     total = x - gap
     xb = solid_from
@@ -69,21 +70,9 @@ def dissolve(word, ox, oy, k, gid, solid_from, seed, gap=18, rmax=2.9, rmin=0.7,
     while y <= 105:  # ragged left edge of the solid part
         edge.append((xb + random.uniform(-4, 4), y))
         y += 7
-    clip = " ".join(f"{ox + ex * k:.2f},{oy + ey * k:.2f}" for ex, ey in edge)
-    clip += f" {ox + total * k + 10:.2f},{oy + 105 * k:.2f} {ox + total * k + 10:.2f},{oy - 5 * k:.2f}"
-    out = [
-        f'<defs><linearGradient id="{gid}" gradientUnits="userSpaceOnUse" x1="{ox}" y1="0" '
-        f'x2="{ox + total * k:.1f}" y2="0"><stop offset="0" stop-color="{GREEN}"/>'
-        f'<stop offset="0.5" stop-color="#2DB3A0"/><stop offset="1" stop-color="{BLUE}"/>'
-        f'</linearGradient><clipPath id="{gid}c"><polygon points="{clip}"/></clipPath></defs>',
-        f'<g fill="url(#{gid})">',
-        f'<g clip-path="url(#{gid}c)">'
-        + "".join(f'<path fill-rule="evenodd" d="{p(ox + gx * k, oy, k)}"/>' for p, _, gx in gl)
-        + "</g>",
-    ]
 
     def inside(px, py):
-        return any(ins(px - gx, py) for _, ins, gx in gl)
+        return any(ins(px - gx, py) for _, ins, gx, _ in gl)
 
     dots = []
     for _ in range(tries):
@@ -98,9 +87,32 @@ def dissolve(word, ox, oy, k, gid, solid_from, seed, gap=18, rmax=2.9, rmin=0.7,
         if any((px - qx) ** 2 + (py - qy) ** 2 < (r + qr + gapmin) ** 2 for qx, qy, qr in dots):
             continue
         dots.append((px, py, r))
+    return gl, total, edge, dots
+
+
+def dissolve(word, ox, oy, k, gid, solid_from, seed, **kw):
+    """SVG elements for `word`; solid_from: x (glyph units) where the solid part starts."""
+    gl, total, edge, dots = layout(word, solid_from, seed, **kw)
+    clip = " ".join(f"{ox + ex * k:.2f},{oy + ey * k:.2f}" for ex, ey in edge)
+    clip += f" {ox + total * k + 10:.2f},{oy + 105 * k:.2f} {ox + total * k + 10:.2f},{oy - 5 * k:.2f}"
+    out = [
+        f'<defs><linearGradient id="{gid}" gradientUnits="userSpaceOnUse" x1="{ox}" y1="0" '
+        f'x2="{ox + total * k:.1f}" y2="0"><stop offset="0" stop-color="{GREEN}"/>'
+        f'<stop offset="0.5" stop-color="#2DB3A0"/><stop offset="1" stop-color="{BLUE}"/>'
+        f'</linearGradient><clipPath id="{gid}c"><polygon points="{clip}"/></clipPath></defs>',
+        f'<g fill="url(#{gid})">',
+        f'<g clip-path="url(#{gid}c)">'
+        + "".join(f'<path fill-rule="evenodd" d="{p(ox + gx * k, oy, k)}"/>' for p, _, gx, _ in gl)
+        + "</g>",
+    ]
     out += [f'<circle cx="{ox + px * k:.2f}" cy="{oy + py * k:.2f}" r="{r * k:.2f}"/>' for px, py, r in dots]
     out.append("</g>")
     return out, total * k
+
+
+# settings shared with make_dxf.py
+LOGO = dict(word="VLP", solid_from=211, seed=23)
+ICON = dict(word="V", solid_from=52, seed=7, rmax=4.0, rmin=0.9)
 
 
 def svg(vb, body):
@@ -110,11 +122,11 @@ def svg(vb, body):
 
 def main():
     # wordmark: V and L are point cloud, P solid (P starts at 104+18+74+18 = 214)
-    body, w = dissolve("VLP", 10, 10, 1.0, "vlp", solid_from=211, seed=23)
+    body, w = dissolve(ox=10, oy=10, k=1.0, gid="vlp", **LOGO)
     with open(os.path.join(HERE, "vlp_logo.svg"), "w") as f:
         f.write(svg((0, 0, round(w + 20), 120), body))
     # icon: the V alone on a dark tile, solid right half
-    body, _ = dissolve("V", 22, 26, 1.12, "vlpi", solid_from=52, seed=7, rmax=4.0, rmin=0.9)
+    body, _ = dissolve(ox=22, oy=26, k=1.12, gid="vlpi", **ICON)
     with open(os.path.join(HERE, "vlp_icon.svg"), "w") as f:
         f.write(svg((0, 0, 160, 160), [f'<rect width="160" height="160" rx="36" fill="{NAVY}"/>'] + body))
     print("wrote vlp_logo.svg, vlp_icon.svg")
