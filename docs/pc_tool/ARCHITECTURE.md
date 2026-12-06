@@ -1,7 +1,7 @@
-# vlp_process: PC processing app, architecture outline (draft 3)
+# vlp_process: PC processing app, architecture outline (draft 4)
 
-Status: **draft for discussion, 2026-12-06.** Draft 3 folds in Leon's batch 1
-answers (section 8). A first working command-line version already exists in
+Status: **draft for discussion, 2026-12-06.** Draft 4 folds in Leon's batch 1
+and 2 answers (section 8). A first working command-line version already exists in
 `pc_tool/vlp_process` (pcap → PCD/E57/LAS, tested on simulated scans; see
 section 4); this outline is the plan for growing it into a desktop app.
 Questions still open are in section 7.
@@ -16,7 +16,7 @@ preview). It does not manage projects, align scans or edit clouds; Leon does
 that in his own editing/alignment program.
 
 ```
-scan folder(s) -> queue -> decode -> time fit -> deskew -> mount + head transform -> bottom cut -> PCD / E57 / LAS
+scan folder(s) -> queue -> decode -> time fit -> deskew -> mount + head transform -> bottom cut -> PCD / E57 / LAZ
 (scan.pcap,                VLP-16    VLP clock    per-firing                                                (any mix)
  scan.json)                          to P4 clock  head angle
 ```
@@ -94,7 +94,7 @@ p_scan  = Rz(head_angle) * p_head                                 # head turning
 
 The origin is the base rotation axis at the mount reference point, Z up
 along the turning axis. Mount values start from rough defaults and the
-calibration scan solves roll, pitch and x/y (3.7). The puck's
+calibration scan solves roll and pitch (3.7). The puck's
 nominal orientation on the head is part of `R_mount`; the code defaults to
 the Pi values (roll 90°, pitch 135°, yaw 0°) (see 3.7).
 
@@ -109,50 +109,72 @@ Only these, in order:
    **VLP azimuth** (the puck's own spin angle) falls inside a fixed window
    are dropped. The window is two constants in one place
    (`BOTTOM_CUT_START_DEG`, `BOTTOM_CUT_END_DEG` in `filters.py`), disabled
-   until Leon measures them, then hard-coded (B4). The scan preview shows
+   until Leon measures them, then hard-coded. The scan preview shows
    the window so it's easy to measure.
 
 **No trimming.** Leon spins several turns on purpose for a denser cloud and
 to stay above the stepper's low-speed judder, so every turn is kept. Points
 from spin-up and spin-down are kept too, since each firing gets its true
-encoder angle. Dual-return scans: see B3.
+encoder angle. Dual-return scans keep both returns.
 
-### 3.7 Mount-offset calibration
+### 3.7 Mount values and calibration
 
-- The puck sits as on the Pi version: the stepper's turn makes it sweep a
-  full sphere. The CAD for the new head isn't done, so the code's defaults
-  (Pi values: roll 90°, pitch 135°, yaw 0°, x/y/z 0) are only a **starting
-  guess**; the calibration scan finds the real values.
-- A scan flagged `calibration` in `scan.json` (one turn at 2 RPM, 30 s) is
-  recognised in the queue and solved instead of exported. Each direction is
-  seen twice per turn, so the same walls/floor appear in both halves; the
-  solver finds the mount values that make the halves agree. Reuses
-  `mount_calibration.py` from the Pi (`find_best_plane`, `plane_fit_rms`,
-  `compass_search`).
-- **Solved:** roll and pitch (the Pi solved only these), plus **x/y offset**
-  (new: an off-axis puck shows up as doubled walls 2·offset apart, so it is
-  visible). The solver starts from the defaults and searches a wide range
-  (±20° or more), so a rough guess is enough.
-- **Not solvable, and harmless:** z (shifts the whole cloud up/down) and a
-  rotation about the base axis (turns the whole cloud). Both stay at their
-  default and get absorbed when scans are aligned in Leon's own program.
-- Results go to the app's calibration history
-  (`%APPDATA%\vlp_process\calibration.json`): solved values, residual
-  before/after, source scan, date. A scan uses the newest calibration made
-  **before** it was recorded (B5). Staleness (25 scans or 2 days) shows as a
-  warning in the queue, not enforced.
+**Starting values.** The CAD isn't done, so the GUI has a **mount pitch
+drop-down in 45° steps** (0, 45, 90, 135, 180, 225, 270, 315°; default 135°,
+the Pi value) plus roll (default 90°). These are the rough values used when a
+scan carries no calibration, and the starting guess for the solver. Leon will
+supply the real pitch once the mount is designed.
+
+**Offsets.** x/y on the head are known to 1–2 mm, so they are fixed values,
+not solved. Along the puck's own spin axis, the puck is centred in its mount
+by its **physical** centre, but its **optical** centre (the origin of its
+measurements) sits 37.7 mm above its base on a 71.7 mm tall body, i.e.
+~1.85 mm off the physical centre (values from Velodyne's VLP-16 drawing, as
+used in the ROS `velodyne_description` model). That correction is a
+constant in `transform.py`, applied automatically.
+
+**Calibration scan.** A scan flagged `calibration` (one turn at 2 RPM, 30 s)
+is recognised in the queue and solved instead of exported: each direction is
+seen twice per turn, so the same walls/floor appear in both halves, and the
+solver finds the **roll and pitch** that make them agree (port of the Pi's
+`mount_calibration.py`: `find_best_plane`, `plane_fit_rms`,
+`compass_search`). It searches ±25° around the drop-down value, so a 45°
+step is close enough. The rotation about the base axis and z can't be seen
+from geometry; they only move the whole cloud, so they stay fixed.
+
+**Calibration travels inside the scan file** (Leon, B5), so old and new
+scans batch-process correctly with no history to look up:
+
+1. After solving, the app writes the result to the calibration scan's own
+   folder (`calibration_result.json`) and offers to write
+   **`vlp_calibration.json` to the SD card's root**.
+2. The head reads `/vlp_calibration.json` at the start of every scan and
+   copies it into the scan's HEADER JSON as a `mount` object (needs a small
+   firmware change, agreed with the firmware thread; RAW_FORMAT version
+   stays 1 since the field is optional).
+3. When processing, the app takes mount values in this order: the scan's
+   own embedded `mount` → a `vlp_calibration.json` sidecar in the scan's
+   folder (for scans recorded before step 2 existed; the app can stamp
+   these in bulk) → the GUI drop-down values. The values used are written
+   into each output file's metadata (PCD comment / E57 / LAZ VLR) and the
+   report.
+
+Staleness (25 scans or 2 days) keeps working on the head as now
+(`scans_since_calibration`, reset when a new `vlp_calibration.json` appears),
+and the queue shows a warning for scans recorded with stale calibration.
 
 ### 3.8 Export
 
-- **PCD** binary (existing, ported from the Pi), **E57** (existing, ported),
-  **LAS 1.4** (existing, hand-written). Any combination per run.
+- **PCD** binary (existing), **E57** (existing), **LAZ** (compressed LAS
+  1.4 via `laspy` + `lazrs`, both install on Python 3.15). Leon's own
+  software opens PCD, E57 and LAZ; plain LAS stays available from the CLI.
 - Fields: x, y, z, intensity; plus ring, return type, time, head angle where
-  the format has room.
+  the format has room. Dual-return scans keep **both** returns.
 - Coordinates: origin on the base rotation axis, Z up along it, X = the
-  direction the head faced at scan start, metres (B6).
+  direction the head faced at scan start, metres.
 - Colour: intensity only. Cameras are planned later; the pipeline keeps the
   head angle and P4 time per point so camera images can be mapped on later,
-  and LAS/E57 already have RGB fields for that day.
+  and LAZ/E57 already have RGB fields for that day.
 
 ### 3.9 Scan report
 Each processed scan gets `report.json` (+ a short text summary printed):
@@ -183,7 +205,8 @@ Built on the existing package (no parallel package). **Exists now** (commit
 | Module | Does |
 |---|---|
 | `filters.py` | bottom cut (3.6) |
-| `mount_calib.py`, `calib_store.py` | calibration solve and history (3.7) |
+| `mount_calib.py` | calibration solve, read/write `vlp_calibration.json`, bulk stamp old scans (3.7) |
+| `writers/laz.py` | LAZ via laspy + lazrs (3.8) |
 | `preview.py` | fast low-res cloud for the preview pane (5.3) |
 | `report.py` | per-scan summary shown in the GUI and saved as `report.json` (3.9) |
 | `jobs.py` | queue + worker process, progress, cancel (5.2) |
@@ -210,7 +233,7 @@ One window, three panes plus an output bar, Alley-style:
 │              │                                 │  head check result,    │
 │              │                                 │  calibration used      │
 ├──────────────┴─────────────────────────────────┴────────────────────────┤
-│ Output: [x] PCD [ ] E57 [x] LAS   to: ( ) scan folder (•) [folder...]  [Convert] │
+│ Output: [x] PCD [ ] E57 [x] LAZ   to: [D:\Clouds ...]   Mount pitch [135° v]  [Convert] │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -227,8 +250,12 @@ One window, three panes plus an output bar, Alley-style:
 - **Convert** runs the queue one scan at a time in a separate worker
   process, so the window never freezes and a crash on one bad file marks
   that scan failed and moves on. Progress per scan, cancel, re-run.
+- Output goes to **one folder the user picks** (remembered), named
+  `<project>_<scan>.<ext>`.
+- If an output file already exists, the app **asks**: overwrite, save as
+  `_2`, or skip, with a **"do this for all"** tick box for the rest of the run.
 - Calibration scans are recognised and solved (3.7); the result shows in
-  their row and is used by later scans.
+  their row with a "Write to SD card" button.
 - Output settings and last-used folders are remembered between sessions.
 
 ### 5.3 Preview
@@ -242,7 +269,8 @@ One window, three panes plus an output bar, Alley-style:
 **PySide6** (Qt) + **pyqtgraph**'s OpenGL view for the preview. Both install
 on Python 3.15 (PySide6 6.12.1 is abi3 for cp310+; pyqtgraph is pure Python;
 checked 2026-12-06), so Open3D isn't needed and the default Python works.
-PyInstaller can later wrap it as a single `.exe` (B7).
+Started from a **desktop shortcut** (a `.bat`/`pythonw` launcher) for
+fast iteration; a PyInstaller `.exe` can come later.
 
 ## 6. Build order from here
 
@@ -252,20 +280,18 @@ PyInstaller can later wrap it as a single `.exe` (B7).
 3. Preview pane.
 4. Real data: first P4 scan (or a short VLP capture), compared with a Pi
    scan of the same room.
-5. Mount calibration solve (roll, pitch, x/y) + history; staleness warning.
-6. Report pane, settings memory, `.exe` packaging.
+5. Calibration solve (roll, pitch) + `vlp_calibration.json` on SD +
+   firmware embeds it in the header; bulk stamp for old scans.
+6. LAZ writer, report pane, settings memory, desktop shortcut.
 
-## 7. Questions, batch 2
+## 7. Open questions
 
-- B1. Output location default: inside each scan's folder, or one chosen output folder?
-- B2. If the output file already exists: overwrite, or add `_2`, `_3`?
-- B3. Dual-return scans: keep both returns (densest), or strongest only?
-- B4. Bottom cut: confirm it's the slice of the VLP's own spin that looks down at the base.
-- B5. Calibration: OK for the app to keep a calibration history and pick the newest one made before each scan? Also allow typing mount values by hand?
-- B6. Coordinates: OK with origin on the rotation axis, Z up, X = where the head faced at start? Which editing/alignment program will open the files?
-- B7. Run it from a desktop shortcut (Python installed), or a single `.exe`?
+None blocking. Waiting on Leon: the real mount pitch (once the puck mount
+is designed) and the bottom-cut angles (once measured).
 
-## 8. Answers, batch 1 (Leon, 2026-12-06)
+## 8. Answers
+
+### Batch 1 (Leon, 2026-12-06)
 
 1. GUI, always. 2. SD card pulled and copied to the PC by hand; the app
 browses the file system to pick scans or folders. 3. Projects live wherever
@@ -277,5 +303,15 @@ measured and then hard-coded; no other filters. 8. Intensity only for now;
 cameras likely later. 9. Several turns on purpose for density and to avoid
 low-speed stepper judder; never trim. 10. Puck sits as on the previous
 version, sweeping a full sphere as the stepper turns. The pitch may differ
-(CAD not done); the mount calibration scan solves roll, pitch and x/y, so a
+(CAD not done); the mount calibration scan solves roll and pitch, so a
 rough starting value is enough.
+
+### Batch 2 (Leon, 2026-12-06)
+
+Pitch: CAD not done; offer rough 45° steps in a drop-down for now, real
+value later. x/y offsets within 1–2 mm; the puck is centred on its physical,
+not optical, centre along its spin axis. B1: one output folder he picks.
+B2: ask, with a "do for all" option. B3: keep both returns. B4: yes, the cut
+is on the puck's own spin. B5: embed the calibration in the scan file so old
+and new scans batch-process. B6: his own software, opens PCD, E57 or LAZ.
+B7: desktop shortcut for now for faster iteration.
