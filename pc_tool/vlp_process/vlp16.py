@@ -43,6 +43,8 @@ class Points:
     intensity: np.ndarray  # (N,) float32
     ring: np.ndarray       # (N,) uint8 laser id 0-15
     t_vlp_us: np.ndarray   # (N,) float64, VLP clock (unwrapped, us)
+    azimuth_deg: np.ndarray = None  # (N,) float32, the puck's own spin angle 0-360
+    return_idx: np.ndarray = None   # (N,) uint8, 0 = first block of a pair / single, 1 = second (dual)
 
 
 def parse_packets(raw: np.ndarray) -> np.ndarray:
@@ -101,7 +103,9 @@ def decode(pk: np.ndarray, t_packet_vlp_us: np.ndarray, min_range: float = 0.4,
     x = xy * np.cos(alpha)
     y = -xy * np.sin(alpha)
     z = dist * np.sin(omega) + VERT_CORRECTION_MM[chs] / 1000.0
-    return Points(np.stack([x, y, z], axis=1), r[keep], chs.astype(np.uint8), t_pt[keep])
+    ret = np.broadcast_to((block_idx % 2 if dual else np.zeros(BLOCKS, dtype=np.int64))[None, :, None], d.shape)
+    return Points(np.stack([x, y, z], axis=1), r[keep], chs.astype(np.uint8), t_pt[keep],
+                  az_pt[keep].astype(np.float32), ret[keep].astype(np.uint8))
 
 
 def unwrap_hour(ts_us: np.ndarray) -> np.ndarray:

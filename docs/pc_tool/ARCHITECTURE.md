@@ -1,7 +1,9 @@
 # vlp_process: PC processing app, architecture outline (draft 4)
 
-Status: **draft for discussion, 2026-12-06.** Draft 4 folds in Leon's batch 1
-and 2 answers (section 8). A first working command-line version already exists in
+Status: **being built, 2026-12-06.** First GUI version (Convert + Firmware
+tabs, calibration, LAZ, bottom-cut helper) is in `pc_tool/vlp_process`; see
+`pc_tool/README.md` for use. Draft 4 folds in Leon's batch 1 and 2 answers
+(section 8). A first working command-line version already exists in
 `pc_tool/vlp_process` (pcap → PCD/E57/LAS, tested on simulated scans; see
 section 4); this outline is the plan for growing it into a desktop app.
 Questions still open are in section 7.

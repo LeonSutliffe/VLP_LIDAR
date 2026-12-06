@@ -16,7 +16,7 @@ import numpy as np
 
 from . import records, vlp16
 from .pcapio import PcapWriter
-from .transform import euler_zyx_matrix
+from .transform import OPTICAL_OFFSET_M, euler_zyx_matrix
 
 VLP_IP = bytes([192, 168, 1, 201])
 P4_IP = bytes([192, 168, 1, 100])
@@ -49,7 +49,8 @@ def ray_box_distance(origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
 
 def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float = 0.5,
              dual: bool = False, vlp_rpm: float = 600.0, mount=None, drift_ppm: float = 40.0,
-             vlp_clock_start_us: float = 3_599_000_000.0, seed: int = 1) -> dict:
+             vlp_clock_start_us: float = 3_599_000_000.0, seed: int = 1,
+             header_extra: dict | None = None) -> dict:
     """Returns the true clock parameters, for tests."""
     rng = np.random.default_rng(seed)
     mount = mount or {"mount_x": 0.03, "mount_y": 0.0, "mount_z": 0.12,
@@ -87,6 +88,7 @@ def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float
                   "scan_name": "sim", "calibration": False, "rpm": rpm, "duration_s": duration_s,
                   "direction": 0, "encoder_counts_per_rev": 16384, "encoder_sign": 1,
                   "microstep": 128, "epoch_offset_us": 0, "start_counts": start_counts}
+        header.update(header_extra or {})
         events.append((int(to_p4(vlp_clock_start_us)) - 1000, 2370, records.pack_json(records.HEADER, header), LOCAL_IP))
 
         # Encoder samples at 100 Hz on the P4 clock.
@@ -111,7 +113,7 @@ def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float
                 c, s = np.cos(head), np.sin(head)
 
                 def to_world(p):
-                    q = p @ r_mount.T + t_mount
+                    q = (p + np.array([0.0, 0.0, OPTICAL_OFFSET_M])) @ r_mount.T + t_mount
                     return np.stack([q[:, 0] * c - q[:, 1] * s, q[:, 0] * s + q[:, 1] * c, q[:, 2]], axis=1)
 
                 o_w = to_world(orig_s)

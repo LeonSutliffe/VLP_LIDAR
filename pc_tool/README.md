@@ -1,47 +1,86 @@
-# vlp_process (PC tool)
+# vlp_process (PC app)
 
-Turns a raw scan from the ESP32-P4 scanner (`scan.pcap`, format in
-[`docs/esp32p4/RAW_FORMAT.md`](../docs/esp32p4/RAW_FORMAT.md)) into a point
-cloud. Runs on Windows, macOS or Linux with Python 3.10+ and numpy.
+Turns raw scans from the ESP32-P4 scanner (`scan.pcap`, format in
+[`docs/esp32p4/RAW_FORMAT.md`](../docs/esp32p4/RAW_FORMAT.md)) into point
+clouds, and updates/flashes the scanner head. Design:
+[`docs/pc_tool/ARCHITECTURE.md`](../docs/pc_tool/ARCHITECTURE.md).
 
-## Install (once)
-
-```powershell
-cd VLP_LIDAR\pc_tool
-py -3.13 -m pip install -e .
-```
-
-## Use
+## Install on Windows (once)
 
 ```powershell
-vlp-process E:\home\20261206_101500                 # PCD next to the scan
-vlp-process E:\home\20261206_101500 -f pcd,e57,las  # all three
-vlp-process scan.pcap --mount mount.json -o out     # own mount values
+cd <your VLP_LIDAR checkout>\pc_tool
+powershell -ExecutionPolicy Bypass -File install_windows.ps1
 ```
 
-`mount.json` holds the puck's mounting on the head (metres and degrees):
+This makes a private Python environment in `pc_tool\.venv` (the default
+Python, 3.15, is fine) and a **"VLP_LIDAR processor"** shortcut on the
+desktop. The app is installed in editable mode, so after **Pull latest** in
+the Firmware tab the app is up to date too (it offers a restart).
 
-```json
-{"mount_x": 0.0, "mount_y": 0.0, "mount_z": 0.0,
- "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "mount_yaw_deg": 0.0}
+## Convert tab: scans in, clouds out
+
+1. **Files** (left): browse to the SD card or wherever you copied scans.
+   Scan folders show green with "(scan)".
+2. Add scans to the **Queue**: double-click, select + "Add to queue", or drag
+   folders from here or from Explorer. A parent folder adds every scan in it.
+   Dropping folders on the desktop shortcut works too.
+3. Tick **PCD / E57 / LAZ**, pick the output folder, press **Convert**.
+   Files are named `<project>_<scan>.<ext>`. If one already exists you're
+   asked: overwrite, save as `_2`, or skip, with "do this for all".
+4. Click a scan to see a quick low-res **preview** and its info (turns,
+   return mode, clock fit, which mount values it will use, the head's check).
+
+Every turn of a multi-turn scan is kept, spin-up and spin-down included.
+Dual-return scans keep both returns.
+
+### Mount values and calibration
+
+- The **Mount** row holds the values used when a scan carries no
+  calibration: pitch (drop-down in 45° steps until the real mount is
+  designed), roll, and the puck's x/y/z offset on the head.
+- A **calibration scan** (flagged on the phone page) is solved instead of
+  converted: the app finds roll and pitch, starting from the Mount row
+  (it searches ±25°). Right-click the row to:
+  - **Write calibration to SD card**: puts `vlp_calibration.json` on the
+    card's root. The head copies it into every scan from then on, so those
+    scans always process with the right values, old or new.
+  - **Stamp calibration onto scans in the queue without one**: writes the
+    same file into older scan folders.
+  - **Use solved pitch/roll as app default**.
+- The "Mount from" column says where each scan's values come from:
+  embedded in the scan, a file in the scan folder, or the app settings.
+
+### Bottom cut
+
+Under the preview, tick **Show bottom-cut window** and adjust the two
+puck-azimuth angles: points the cut would remove turn red. Once you've found
+the values that cover just the base/tripod, they get hard-coded in
+`vlp_process/filters.py` (`BOTTOM_CUT_START_DEG`, `BOTTOM_CUT_END_DEG`).
+Until then nothing is cut.
+
+## Firmware tab
+
+- **Pull latest**: `git pull --ff-only` on the checkout (refuses if you have
+  local edits and lists them). Needs Git for Windows on PATH.
+- **Build + flash**: builds `firmware/vlp_head` with your ESP-IDF
+  (auto-detects `C:\Espressif\tools\Microsoft.v*.PowerShell_profile.ps1`)
+  and flashes the chosen COM port. First build takes a few minutes.
+- **Monitor**: shows the head's serial log (closes before flashing).
+
+## Command line
+
+Still there for batch runs and tests:
+
+```powershell
+vlp-process E:\home -f pcd,laz -o D:\Clouds        # every scan under E:\home
+vlp-process E:\home\20261206_101500 -f e57          # one scan, output next to it
+vlp-process scan.pcap --mount mount.json            # mount values when the scan has none
 ```
-
-Without it the old Pi system's defaults are used (shown above).
-
-## What it does
-
-1. Reads the pcap: VLP-16 packets (port 2368) and the scanner's own records
-   (port 2370: encoder samples, header, footer, events).
-2. Fits the VLP-16's internal clock to the P4's clock (no GPS needed).
-3. Decodes every laser firing (single or dual return) and works out its
-   exact time.
-4. Interpolates the head angle at that time from the 100 Hz encoder samples
-   (deskew).
-5. Applies the mount and head rotation and writes PCD / E57 / LAS.
 
 ## Tests
 
-`python -m pytest tests` builds simulated scans of a box-shaped room in the
-exact firmware format and checks that the points land on the walls (99 % within
-1 cm), for single and dual return, a truncated file, and all three outputs.
-`python -m vlp_process.sim scan.pcap` writes a simulated scan you can try.
+`python -m pytest tests` (simulated box-room scans in the exact firmware
+format: decode, clock fit, deskew, bottom cut, mount sources, calibration
+solve from a 45° guess, LAZ/PCD/E57 output, and the window converting a
+queue offscreen). `python -m vlp_process.sim scan.pcap` writes a simulated
+scan to try the app with.

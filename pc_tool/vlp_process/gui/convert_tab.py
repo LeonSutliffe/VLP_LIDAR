@@ -1,0 +1,584 @@
+"""Convert tab: Files | Queue | Preview, output bar along the bottom."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+from PySide6.QtCore import QDir, QModelIndex, QProcess, QProcessEnvironment, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFileDialog, QFileSystemModel, QHBoxLayout, QHeaderView,
+                               QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton,
+                               QSplitter, QTableWidget, QTableWidgetItem, QTreeView, QVBoxLayout, QWidget)
+
+from .. import convert
+from .. import mount as mountmod
+from .preview import PreviewPane
+
+COLS = ["Scan", "Project", "Kind", "Turns", "Mount from", "Status", "Output"]
+C_SCAN, C_PROJ, C_KIND, C_TURNS, C_MOUNT, C_STATUS, C_OUT = range(len(COLS))
+
+
+# ------------------------------------------------------------------ file pane
+
+class ScanAwareFsModel(QFileSystemModel):
+    """Folders that hold a scan.pcap are shown bold green with '(scan)'."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cache: dict[str, bool] = {}
+
+    def is_scan_dir(self, path: str) -> bool:
+        v = self._cache.get(path)
+        if v is None:
+            v = os.path.isfile(os.path.join(path, "scan.pcap"))
+            self._cache[path] = v
+        return v
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.column() == 0 and role in (Qt.DisplayRole, Qt.ForegroundRole) and self.isDir(index):
+            path = self.filePath(index)
+            if path and self.is_scan_dir(path):
+                if role == Qt.ForegroundRole:
+                    return QBrush(QColor(40, 150, 60))
+                return super().data(index, role) + "   (scan)"
+        return super().data(index, role)
+
+    def refresh_marks(self):
+        self._cache.clear()
+
+
+class FilesPane(QWidget):
+    add_paths = Signal(list)
+    preview_path = Signal(str)
+
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(QLabel("<b>Files</b> (SD card or any folder)"))
+        self.model = ScanAwareFsModel(self)
+        self.model.setRootPath("")
+        self.model.setFilter(QDir.AllDirs | QDir.NoDotAndDotDot | QDir.Drives | QDir.Files)
+        self.model.setNameFilters(["*.pcap"])
+        self.model.setNameFilterDisables(False)
+        self.tree = QTreeView()
+        self.tree.setModel(self.model)
+        for c in (1, 2, 3):
+            self.tree.hideColumn(c)
+        self.tree.setHeaderHidden(True)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.setDragEnabled(True)
+        self.tree.doubleClicked.connect(self._double)
+        self.tree.selectionModel().currentChanged.connect(self._current)
+        lay.addWidget(self.tree, 1)
+        row = QHBoxLayout()
+        b_add = QPushButton("Add to queue  →")
+        b_add.clicked.connect(self._add_selected)
+        b_ref = QPushButton("Refresh")
+        b_ref.clicked.connect(self.model.refresh_marks)
+        row.addWidget(b_add, 1)
+        row.addWidget(b_ref)
+        lay.addLayout(row)
+        start = settings.get("browse_dir")
+        if start and os.path.isdir(start):
+            idx = self.model.index(start)
+            self.tree.setCurrentIndex(idx)
+            self.tree.scrollTo(idx)
+            self.tree.expand(idx)
+
+    def _selected_paths(self):
+        rows = {self.model.filePath(i) for i in self.tree.selectionModel().selectedRows(0)}
+        return sorted(p for p in rows if p)
+
+    def _add_selected(self):
+        paths = self._selected_paths()
+        if paths:
+            self.settings.set("browse_dir", paths[0] if os.path.isdir(paths[0]) else os.path.dirname(paths[0]))
+            self.add_paths.emit(paths)
+
+    def _double(self, index: QModelIndex):
+        p = self.model.filePath(index)
+        if p.lower().endswith(".pcap") or self.model.is_scan_dir(p):
+            self.add_paths.emit([p])
+
+    def _current(self, cur: QModelIndex, _prev):
+        p = self.model.filePath(cur)
+        if p.lower().endswith(".pcap"):
+            self.preview_path.emit(p)
+        elif p and self.model.is_scan_dir(p):
+            self.preview_path.emit(os.path.join(p, "scan.pcap"))
+
+
+# ------------------------------------------------------------------ queue
+
+class QueueTable(QTableWidget):
+    dropped = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(0, len(COLS), parent)
+        self.setHorizontalHeaderLabels(COLS)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DropOnly)
+        h = self.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(C_STATUS, QHeaderView.Interactive)
+        h.setSectionResizeMode(C_OUT, QHeaderView.Stretch)
+        self.setColumnWidth(C_STATUS, 360)
+        self.setWordWrap(False)
+        self.verticalHeader().setVisible(False)
+
+    def _paths(self, e):
+        md = e.mimeData()
+        return [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
+
+    def dragEnterEvent(self, e):
+        if self._paths(e):
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        if self._paths(e):
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e):
+        paths = self._paths(e)
+        if paths:
+            e.acceptProposedAction()
+            self.dropped.emit(paths)
+        else:
+            super().dropEvent(e)
+
+
+class ExistsDialog(QDialog):
+    """Output already exists: overwrite / save as _2 / skip, with 'for all'."""
+
+    def __init__(self, paths, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Output already exists")
+        self.choice = "skip"
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("These files already exist:\n\n" + "\n".join(paths)))
+        self.all = QCheckBox("Do this for all remaining scans in this run")
+        lay.addWidget(self.all)
+        bb = QDialogButtonBox()
+        for label, key in (("Overwrite", "overwrite"), ("Save as new copy (_2)", "rename"), ("Skip this scan", "skip")):
+            b = bb.addButton(label, QDialogButtonBox.AcceptRole)
+            b.clicked.connect(lambda _=False, k=key: self._pick(k))
+        lay.addWidget(bb)
+
+    def _pick(self, key):
+        self.choice = key
+        self.accept()
+
+
+# ------------------------------------------------------------------ the tab
+
+class ConvertTab(QWidget):
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.items: list[dict] = []      # one per queue row
+        self.proc: QProcess | None = None
+        self.running = -1
+        self.exists_policy = None        # 'overwrite' | 'rename' | 'skip' once "for all" is ticked
+        self._buf = b""
+
+        outer = QVBoxLayout(self)
+        split = QSplitter(Qt.Horizontal)
+        self.files = FilesPane(settings)
+        self.files.add_paths.connect(self.add_paths)
+        self.files.preview_path.connect(self.preview_pcap)
+        split.addWidget(self.files)
+
+        mid = QWidget()
+        ml = QVBoxLayout(mid)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.addWidget(QLabel("<b>Queue</b> (drop scan folders, .pcap files or whole folders here)"))
+        self.table = QueueTable()
+        self.table.dropped.connect(self.add_paths)
+        self.table.itemSelectionChanged.connect(self._row_selected)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        ml.addWidget(self.table, 1)
+        qb = QHBoxLayout()
+        for label, fn in (("Remove", self.remove_selected), ("Clear finished", self.clear_finished),
+                          ("Reset selected", self.reset_selected)):
+            b = QPushButton(label)
+            b.clicked.connect(fn)
+            qb.addWidget(b)
+        qb.addStretch(1)
+        ml.addLayout(qb)
+        split.addWidget(mid)
+
+        self.preview = PreviewPane()
+        split.addWidget(self.preview)
+        split.setSizes([260, 620, 520])
+        outer.addWidget(split, 1)
+
+        # mount row
+        mr = QHBoxLayout()
+        mr.addWidget(QLabel("<b>Mount</b> (used when a scan has no calibration):"))
+        self.pitch = QComboBox()
+        for p in mountmod.PITCH_CHOICES_DEG:
+            self.pitch.addItem(f"{p}°", float(p))
+        cur = settings.get("pitch_deg")
+        i = self.pitch.findData(float(cur))
+        if i < 0:   # a solved / typed value: keep it selectable
+            self.pitch.addItem(f"{cur:.2f}°", float(cur))
+            i = self.pitch.count() - 1
+        self.pitch.setCurrentIndex(i)
+        self.pitch.currentIndexChanged.connect(lambda _: settings.set("pitch_deg", self.pitch.currentData()))
+        mr.addWidget(QLabel("pitch"))
+        mr.addWidget(self.pitch)
+        self.roll = self._spin(-180, 360, settings.get("roll_deg"), "°", 2, "roll_deg")
+        mr.addWidget(QLabel("roll"))
+        mr.addWidget(self.roll)
+        for key, label in (("x_mm", "x"), ("y_mm", "y"), ("z_mm", "z")):
+            mr.addWidget(QLabel(label))
+            mr.addWidget(self._spin(-500, 500, settings.get(key), " mm", 1, key))
+        mr.addStretch(1)
+        outer.addLayout(mr)
+
+        # output row
+        orow = QHBoxLayout()
+        orow.addWidget(QLabel("<b>Output</b>"))
+        fmts = set(settings.get("formats").split(","))
+        self.fmt_boxes = {}
+        for f in convert.FORMATS:
+            cb = QCheckBox(f.upper())
+            cb.setChecked(f in fmts)
+            cb.toggled.connect(self._save_formats)
+            self.fmt_boxes[f] = cb
+            orow.addWidget(cb)
+        orow.addWidget(QLabel("  to"))
+        self.out_dir = QLineEdit(settings.get("out_dir"))
+        self.out_dir.setPlaceholderText("pick an output folder")
+        self.out_dir.editingFinished.connect(lambda: settings.set("out_dir", self.out_dir.text().strip()))
+        orow.addWidget(self.out_dir, 1)
+        b = QPushButton("Browse...")
+        b.clicked.connect(self._pick_out)
+        orow.addWidget(b)
+        b = QPushButton("Open")
+        b.clicked.connect(lambda: self._open_folder(self.out_dir.text().strip()))
+        orow.addWidget(b)
+        self.go = QPushButton("Convert")
+        self.go.setStyleSheet("font-weight: bold; padding: 6px 18px")
+        self.go.clicked.connect(self.start_or_cancel)
+        orow.addWidget(self.go)
+        outer.addLayout(orow)
+
+    # -------------------------------------------------------------- helpers
+    def _spin(self, lo, hi, val, suffix, dec, key):
+        sb = QDoubleSpinBox()
+        sb.setRange(lo, hi)
+        sb.setDecimals(dec)
+        sb.setSuffix(suffix)
+        sb.setValue(float(val))
+        sb.valueChanged.connect(lambda v: self.settings.set(key, float(v)))
+        return sb
+
+    def _save_formats(self):
+        self.settings.set("formats", ",".join(f for f, cb in self.fmt_boxes.items() if cb.isChecked()))
+
+    def _pick_out(self):
+        d = QFileDialog.getExistingDirectory(self, "Output folder", self.out_dir.text() or os.path.expanduser("~"))
+        if d:
+            self.out_dir.setText(d)
+            self.settings.set("out_dir", d)
+
+    def _open_folder(self, path):
+        if path and os.path.isdir(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _set(self, row, col, text, colour=None):
+        it = self.table.item(row, col)
+        if it is None:
+            it = QTableWidgetItem()
+            self.table.setItem(row, col, it)
+        it.setText(str(text))
+        it.setToolTip(str(text))
+        if colour:
+            it.setForeground(QBrush(QColor(colour)))
+
+    # -------------------------------------------------------------- queue ops
+    def add_paths(self, paths):
+        known = {it["pcap"] for it in self.items}
+        added = 0
+        for p in paths:
+            for pcap in convert.find_scans(p):
+                if pcap in known:
+                    continue
+                known.add(pcap)
+                hdr = convert.read_header(pcap)
+                proj, name = convert.scan_names(pcap, hdr)
+                emb = mountmod.clean(hdr.get("mount"))
+                side = os.path.isfile(os.path.join(os.path.dirname(pcap), mountmod.CALIBRATION_FILE))
+                item = {"pcap": pcap, "header": hdr, "state": "waiting", "report": None,
+                        "calibration": bool(hdr.get("calibration"))}
+                self.items.append(item)
+                r = self.table.rowCount()
+                self.table.insertRow(r)
+                self._set(r, C_SCAN, name)
+                self._set(r, C_PROJ, proj)
+                self._set(r, C_KIND, "calibration" if item["calibration"] else "scan",
+                          "#7a3db8" if item["calibration"] else None)
+                rpm, dur = hdr.get("rpm"), hdr.get("duration_s")
+                self._set(r, C_TURNS, f"~{rpm * dur / 60:.1f}" if rpm and dur else "?")
+                self._set(r, C_MOUNT, "scan (embedded)" if emb else ("scan folder" if side else "app settings"),
+                          None if (emb or side) else "#b36b00")
+                self._set(r, C_STATUS, "waiting")
+                self._set(r, C_OUT, "")
+                added += 1
+        if added and self.table.currentRow() < 0:
+            self.table.selectRow(self.table.rowCount() - added)
+
+    def remove_selected(self):
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+        for r in rows:
+            if r == self.running:
+                continue
+            self.table.removeRow(r)
+            del self.items[r]
+            if self.running > r:
+                self.running -= 1
+
+    def clear_finished(self):
+        for r in range(len(self.items) - 1, -1, -1):
+            if self.items[r]["state"] in ("done", "skipped") and r != self.running:
+                self.table.removeRow(r)
+                del self.items[r]
+                if self.running > r:
+                    self.running -= 1
+
+    def reset_selected(self):
+        for r in sorted({i.row() for i in self.table.selectedIndexes()}):
+            if r != self.running:
+                self.items[r]["state"] = "waiting"
+                self.table.setCellWidget(r, C_STATUS, None)
+                self._set(r, C_STATUS, "waiting", "#000000")
+
+    def _row_selected(self):
+        r = self.table.currentRow()
+        if 0 <= r < len(self.items):
+            self.preview_pcap(self.items[r]["pcap"])
+
+    def preview_pcap(self, pcap):
+        self.preview.show_scan(pcap, self.settings.app_mount())
+
+    def _menu(self, pos):
+        r = self.table.rowAt(pos.y())
+        if r < 0:
+            return
+        it = self.items[r]
+        m = QMenu(self)
+        m.addAction("Preview", lambda: self.preview_pcap(it["pcap"]))
+        m.addAction("Open scan folder", lambda: self._open_folder(os.path.dirname(it["pcap"])))
+        rec = (it.get("report") or {}).get("calibration_record")
+        if rec:
+            m.addSeparator()
+            m.addAction("Write calibration to SD card...", lambda: self.write_cal_to_sd(it))
+            m.addAction("Stamp calibration onto scans in the queue without one", lambda: self.stamp_cal(it))
+            m.addAction("Use solved pitch/roll as app default", lambda: self.use_as_default(rec))
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    # -------------------------------------------------------------- calibration actions
+    def write_cal_to_sd(self, it):
+        rec = it["report"]["calibration_record"]
+        drive = os.path.splitdrive(os.path.abspath(it["pcap"]))[0]
+        start = (drive + os.sep) if drive else os.path.dirname(it["pcap"])
+        d = QFileDialog.getExistingDirectory(self, "SD card root (the head reads vlp_calibration.json from here)", start)
+        if not d:
+            return
+        try:
+            mountmod.write_calibration(d, rec)
+        except OSError as e:
+            QMessageBox.warning(self, "Calibration", f"Could not write: {e}")
+            return
+        QMessageBox.information(self, "Calibration", f"Wrote {os.path.join(d, mountmod.CALIBRATION_FILE)}.\n\n"
+                                "Put the card back in the head: every scan from now on carries this calibration.")
+
+    def stamp_cal(self, it):
+        rec = it["report"]["calibration_record"]
+        targets = [x for x in self.items if not x["calibration"] and not mountmod.clean(x["header"].get("mount"))
+                   and not os.path.isfile(os.path.join(os.path.dirname(x["pcap"]), mountmod.CALIBRATION_FILE))]
+        if not targets:
+            QMessageBox.information(self, "Calibration", "Every scan in the queue already has a calibration.")
+            return
+        names = "\n".join(convert.output_base(x["pcap"], x["header"]) for x in targets)
+        if QMessageBox.question(self, "Stamp calibration",
+                                f"Write {mountmod.CALIBRATION_FILE} into these {len(targets)} scan folders?\n\n{names}") \
+                != QMessageBox.Yes:
+            return
+        for x in targets:
+            try:
+                mountmod.write_calibration(os.path.dirname(x["pcap"]), rec)
+                r = self.items.index(x)
+                self._set(r, C_MOUNT, "scan folder", "#000000")
+            except OSError as e:
+                QMessageBox.warning(self, "Calibration", f"{x['pcap']}: {e}")
+
+    def use_as_default(self, rec):
+        p = float(rec["mount_pitch_deg"])
+        self.pitch.addItem(f"{p:.2f}°", p)
+        self.pitch.setCurrentIndex(self.pitch.count() - 1)
+        self.roll.setValue(float(rec["mount_roll_deg"]))
+
+    # -------------------------------------------------------------- running
+    def _formats(self):
+        return [f for f, cb in self.fmt_boxes.items() if cb.isChecked()]
+
+    def start_or_cancel(self):
+        if self.proc is not None:
+            self.proc.kill()
+            return
+        if not any(it["state"] == "waiting" for it in self.items):
+            QMessageBox.information(self, "Convert", "Nothing waiting in the queue.")
+            return
+        needs_output = any(it["state"] == "waiting" and not it["calibration"] for it in self.items)
+        if needs_output:
+            if not self._formats():
+                QMessageBox.warning(self, "Convert", "Tick at least one output format.")
+                return
+            out = self.out_dir.text().strip()
+            if not out:
+                self._pick_out()
+                out = self.out_dir.text().strip()
+                if not out:
+                    return
+            os.makedirs(out, exist_ok=True)
+        self.exists_policy = None
+        self.go.setText("Cancel")
+        self._next()
+
+    def _targets(self, it) -> dict | None:
+        """Output paths for a scan, after asking about existing files.
+        None = skip this scan."""
+        out = self.out_dir.text().strip()
+        base = os.path.join(out, convert.output_base(it["pcap"], it["header"]))
+        targets = {f: f"{base}.{f}" for f in self._formats()}
+        existing = [p for p in targets.values() if os.path.exists(p)]
+        if not existing:
+            return targets
+        policy = self.exists_policy
+        if policy is None:
+            dlg = ExistsDialog(existing, self)
+            dlg.exec()
+            policy = dlg.choice
+            if dlg.all.isChecked():
+                self.exists_policy = policy
+        if policy == "skip":
+            return None
+        if policy == "rename":
+            return {f: convert.next_free(p) for f, p in targets.items()}
+        return targets
+
+    def _next(self):
+        self.running = -1
+        for r, it in enumerate(self.items):
+            if it["state"] == "waiting":
+                self.running = r
+                break
+        if self.running < 0:
+            self.go.setText("Convert")
+            self.proc = None
+            return
+        r, it = self.running, self.items[self.running]
+        targets = {} if it["calibration"] else self._targets(it)
+        if targets is None:
+            it["state"] = "skipped"
+            self._set(r, C_STATUS, "skipped (output exists)", "#777777")
+            self._next()
+            return
+        it["state"] = "running"
+        bar = QProgressBar()
+        bar.setRange(0, 1000)
+        bar.setFormat("starting")
+        bar.setTextVisible(True)
+        self.table.setCellWidget(r, C_STATUS, bar)
+        job = {"pcap": it["pcap"], "targets": targets, "mount": self.settings.app_mount()}
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.SeparateChannels)
+        env = QProcessEnvironment.systemEnvironment()
+        pkg_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env.insert("PYTHONPATH", pkg_parent + os.pathsep + env.value("PYTHONPATH", ""))
+        env.insert("PYTHONUNBUFFERED", "1")
+        self.proc.setProcessEnvironment(env)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(self._finished)
+        self._buf = b""
+        self._last_msg = None
+        self.proc.start(sys.executable, ["-m", "vlp_process.worker", json.dumps(job)])
+
+    def _read(self):
+        self._buf += bytes(self.proc.readAllStandardOutput())
+        while b"\n" in self._buf:
+            line, self._buf = self._buf.split(b"\n", 1)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            self._last_msg = msg if msg.get("type") != "progress" else self._last_msg
+            if msg.get("type") == "progress":
+                bar = self.table.cellWidget(self.running, C_STATUS)
+                if isinstance(bar, QProgressBar):
+                    bar.setValue(int(msg["f"] * 1000))
+                    bar.setFormat(f"{int(msg['f'] * 100)}%  {msg.get('text', '')}")
+
+    def _finished(self, code, _status):
+        self._read()
+        r, it = self.running, self.items[self.running]
+        self.table.setCellWidget(r, C_STATUS, None)
+        msg = self._last_msg or {}
+        if msg.get("type") == "done":
+            rep = msg["report"]
+            it["report"] = rep
+            it["state"] = "done"
+            if rep.get("kind") == "calibration":
+                c = rep["calibration"]
+                if c.get("success"):
+                    self._set(r, C_STATUS, f"solved: roll {c['mount_roll_deg']:.2f}°, pitch {c['mount_pitch_deg']:.2f}° "
+                              f"(walls {c['plane_rms_before_mm']:.0f} → {c['plane_rms_after_mm']:.1f} mm)", "#2a8a3a")
+                    self._set(r, C_OUT, "right-click: write to SD card / stamp scans")
+                else:
+                    it["state"] = "failed"
+                    self._set(r, C_STATUS, "calibration failed: " + c.get("error", "?"), "#c0392b")
+            else:
+                st = rep["stats"]
+                self._set(r, C_STATUS, f"done: {st['points']:,} points, {st['turns']} turns, {rep['seconds']} s"
+                          + ("  (no footer)" if rep.get("warning") else ""), "#2a8a3a")
+                self._set(r, C_TURNS, st["turns"])
+                self._set(r, C_OUT, "  ".join(os.path.basename(p) for p in rep["outputs"].values()))
+        elif msg.get("type") == "error":
+            it["state"] = "failed"
+            self._set(r, C_STATUS, "failed: " + msg["error"], "#c0392b")
+            self.table.item(r, C_STATUS).setToolTip(msg.get("trace", msg["error"]))
+        else:
+            it["state"] = "waiting" if code != 0 else "failed"
+            err = bytes(self.proc.readAllStandardError()).decode(errors="replace")[-800:]
+            self._set(r, C_STATUS, "cancelled" if not err else "crashed: " + err.strip().splitlines()[-1],
+                      "#c0392b")
+            if not err:   # cancelled by the user: stop the run
+                it["state"] = "waiting"
+                self.proc = None
+                self.running = -1
+                self.go.setText("Convert")
+                return
+        self.proc = None
+        self._next()
+
+    def shutdown(self):
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.waitForFinished(2000)
+        self.preview.shutdown()

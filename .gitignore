@@ -33,3 +33,6 @@ firmware/vlp_head/sdkconfig.old
 firmware/vlp_head/dependencies.lock
 firmware/vlp_head/test_host/frames.pcap
 firmware/vlp_head/test_host/test_frames
+
+# PC tool private Python environment (install_windows.ps1)
+pc_tool/.venv/
