@@ -211,6 +211,7 @@ Built on the existing package (no parallel package). **Exists now** (commit
 | `report.py` | per-scan summary shown in the GUI and saved as `report.json` (3.9) |
 | `jobs.py` | queue + worker process, progress, cancel (5.2) |
 | `gui/` | PySide6 window (5) |
+| `firmware_tools.py` | git pull, ESP-IDF build/flash, esptool, serial monitor (5.5) |
 
 The CLI stays (handy for tests and batch runs); the GUI calls the same
 `pipeline` functions. Tests stay on `sim.py`, extended with mount offsets,
@@ -272,6 +273,43 @@ checked 2026-12-06), so Open3D isn't needed and the default Python works.
 Started from a **desktop shortcut** (a `.bat`/`pythonw` launcher) for
 fast iteration; a PyInstaller `.exe` can come later.
 
+### 5.5 Update and flash panel (Leon, 2026-12-06)
+
+A **Firmware** tab in the same window, so one app updates everything:
+
+```
+┌ Firmware ──────────────────────────────────────────────────────────────┐
+│ Repo: C:\...\VLP_LIDAR   main @ 301ea5c   [Pull latest]                   │
+│ Head firmware source: (•) build from this checkout  ( ) latest release     │
+│ Port: [COM7  USB-Serial  v] [Refresh]        [Build + flash]  [Monitor]    │
+│ ┌ log ────────────────────────────────────────────────────────────────┐ │
+│ │ idf.py -p COM7 build flash ...                                       │ │
+│ └──────────────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Pull latest**: runs `git pull` in the VLP_LIDAR checkout (path set
+  once, remembered). Refuses if there are local edits, and shows them. The PC
+  app lives in the same repo, so a pull updates the app too; it offers a
+  restart when `pc_tool/` changed.
+- **Build + flash, from this checkout** (default, best for iteration): runs
+  ESP-IDF's own build in a background process with the IDF 5.5.6
+  environment (`C:\Espressif\tools\Microsoft.v5.5.6.PowerShell_profile.ps1`,
+  which uses IDF's Python 3.13 venv, so the app's Python 3.15 doesn't
+  matter): `idf.py -C firmware/vlp_head -p COMx build flash`. The first
+  build takes a few minutes, later ones seconds. Output streams into the log.
+- **Latest release** (later, optional): a GitHub Actions job builds the
+  firmware on every push to main and attaches a merged `.bin` to a "latest"
+  release on the public repo. The app downloads it and flashes with
+  `esptool` (pip, no ESP-IDF needed). Useful on a PC without ESP-IDF.
+- **Port picker**: lists COM ports via `pyserial`, marks the ones that look
+  like the P4-NANO's USB, remembers the last one.
+- **Monitor**: a simple serial log view (115200), so boot messages and
+  errors are visible without a separate terminal. Closes the port before
+  flashing.
+- Paths to the IDF profile and the repo are in the app's settings with
+  auto-detect, so nothing is hard-coded to one PC.
+
 ## 6. Build order from here
 
 1. `filters.py` bottom cut + `preview.py` (needed to measure the cut).
@@ -283,6 +321,8 @@ fast iteration; a PyInstaller `.exe` can come later.
 5. Calibration solve (roll, pitch) + `vlp_calibration.json` on SD +
    firmware embeds it in the header; bulk stamp for old scans.
 6. LAZ writer, report pane, settings memory, desktop shortcut.
+7. Firmware tab: pull, build + flash via ESP-IDF, port picker, monitor;
+   later the CI release + esptool route.
 
 ## 7. Open questions
 
