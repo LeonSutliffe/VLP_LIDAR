@@ -445,7 +445,8 @@ static void scan_task(void *arg)
                 done_at = 0;
                 set_state(SCAN_IDLE, "Ready");
             }
-            // fall through: keep the idle readiness check running
+            // keep the idle readiness check running
+            __attribute__((fallthrough));
         case SCAN_IDLE:
             if (tick % 50 == 0) {
                 // 2 Hz: angle for the phone + "would a scan start?" for the indicator.
