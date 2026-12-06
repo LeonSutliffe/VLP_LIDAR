@@ -1,6 +1,8 @@
-# vlp_process: PC processing app, architecture outline (draft 1)
+# vlp_process: PC processing app, architecture outline (draft 2)
 
-Status: **draft for discussion, 2026-12-06.** Nothing is built yet. Items
+Status: **draft for discussion, 2026-12-06.** A first working command-line
+version already exists in `pc_tool/vlp_process` (pcap → PCD/E57/LAS, tested on
+simulated scans; see section 4). This outline is the plan for growing it. Items
 marked **(Q)** wait on an answer from Leon; the questions are at the bottom.
 Companion to `docs/esp32p4/ARCHITECTURE.md` (the scanner head firmware).
 
@@ -30,10 +32,10 @@ One scan = one folder: `<project>/<scan name>/scan.pcap` + `scan.json`.
 | 2370 | Head records: header JSON, encoder samples, events, footer JSON | encoder ~100 Hz |
 
 Every pcap record carries the P4 arrival time (`esp_timer`, µs). The
-port-2370 payload format is defined once, in a small shared spec
-(`docs/esp32p4/head_records.md`, to write alongside the firmware) so the C
-writer and the Python reader can't drift apart. A version number in the
-header record lets the reader refuse files it doesn't understand.
+port-2370 format is pinned in **`docs/esp32p4/RAW_FORMAT.md`** (version 1),
+and `firmware/vlp_head/test_host` checks the C writer against the Python
+reader, so the two can't drift apart. Nothing in this outline needs a
+format change yet; any change goes through that spec and the firmware thread.
 
 A 60 s scan is ~55 MB (single) or ~110 MB (dual) and gives roughly 18 M
 (single) or 35 M (dual) raw returns, including empty ones. Everything below
@@ -91,8 +93,8 @@ p_scan  = Rz(head_angle) * p_head                                 # head turning
 The origin is the base rotation axis at the mount reference point, Z up
 along the turning axis. Mount `x, y, z` come from CAD; `roll, pitch` (and
 anything else the geometry can see) come from calibration (3.7). The puck's
-nominal orientation on the head (spin axis horizontal or tilted) is part of
-`R_mount` **(Q10)**.
+nominal orientation on the head is part of `R_mount`; the code defaults to
+the Pi values (roll 90°, pitch 135°, yaw 0°) **(Q10)**.
 
 ### 3.6 Filters (each one optional, settings saved per project) **(Q7)**
 1. Drop empty returns (range 0) and min/max range.
@@ -141,46 +143,50 @@ steadiness, encoder gaps, points kept per filter, calibration used and its
 age, export file sizes, processing time. A quick top-down PNG preview is
 cheap to add.
 
-## 4. Code layout
+## 4. Code: what exists and what gets added
 
-```
-pc_tool/vlp_process/
-  pyproject.toml          deps: numpy, scipy, laspy; optional: open3d, pye57
-  src/vlp_process/
-    io/pcap.py            pcap reader, split by port
-    io/head_records.py    port-2370 parser (header, encoder, events, footer)
-    vlp16/decode.py       packets -> returns (single + dual), firing times
-    vlp16/calib_xml.py    db.xml / VLP-16.xml per-laser table
-    timing/clock_fit.py   VLP clock -> P4 clock, hour unwrap
-    axis/angle.py         encoder samples -> angle(t), gap report
-    geometry.py           mount + head transform
-    filters.py            the filter chain in 3.6
-    calibration/mount.py  ported from scan_aggregator/mount_calibration.py
-    calibration/store.py  calibration history + staleness (from calibration_tracker.py)
-    export/pcd.py         from scan_aggregator/pcd_writer.py
-    export/e57.py         from scan_aggregator/e57_writer.py
-    export/las.py         laspy
-    project.py            project/scan folders, settings, import from SD
-    report.py
-    cli.py                `vlp-process ...` entry point
-    gui/                  later, see (Q1)
-  tests/
-    synth.py              synthetic scan generator: fake room -> pcap
-    test_*.py             decode, clock fit, deskew, calibration round trip
-```
+Built on the existing package (no parallel package). **Exists now** (commit
+4a3b5ce, 5 passing pytest tests on simulated box-room scans):
 
-The synthetic generator is the main test tool: it builds a known room,
-"scans" it with a chosen mount offset, clock drift and speed wobble, writes
-a pcap in the head's exact format, and the tests check the pipeline gets
-the room back. That lets the PC tool be built and tested **before** the
-firmware exists, and later doubles as the spec the firmware must match.
+| Module | Does |
+|---|---|
+| `pcapio.py` | pcap reader, split by port, tolerates a truncated tail |
+| `records.py` | port-2370 records (header, encoder, events, footer, battery) |
+| `vlp16.py` | decode single + dual return, per-firing times (nominal laser table) |
+| `clockfit.py` | lower-envelope fit of VLP clock to P4 clock |
+| `transform.py` | mount (roll/pitch/yaw + x/y/z) then head rotation about z, same conventions as the Pi |
+| `pipeline.py` | load → fit → deskew (linear angle interpolation) → transform, min/max range |
+| `writers/` | PCD, E57 (ported from the Pi), LAS (hand-written) |
+| `sim.py` | simulated scans in the exact firmware format |
+| `cli.py` | `vlp-process <scan> -f pcd,e57,las --mount mount.json` |
 
-## 5. Command line (first cut)
+Mount defaults are the old Pi values (roll 90°, pitch 135°, yaw 0°).
+
+**To add** (each one small and separately testable):
+
+| New module | From section |
+|---|---|
+| `filters.py` filter chain (self-hit mask, dual-return choice, overlap trim, edge points, outliers, voxel) | 3.6 |
+| `calib_xml.py` per-laser table from `db.xml` / `VLP-16.xml` into `vlp16.py` | 3.2 |
+| `mount_calib.py` (port of the Pi's `mount_calibration.py`) + `calib_store.py` history and staleness | 3.7 |
+| `report.py` scan report + top-down PNG preview | 3.9 |
+| `project.py` + `import` command: SD → project folder, project settings | 5 |
+| Angle(t): PCHIP option beside linear, encoder-gap report | 3.4 |
+| Clock fit: hour-rollover unwrap check, residual/drift in the report, fallback | 3.3 |
+| `gui/`, viewer, registration | depends on Q1, Q4, Q5 |
+
+Tests stay on `sim.py`: extend it with a mount offset, speed wobble, clock
+drift, encoder dropouts and a hour rollover, and check each new step gets
+the room back.
+
+## 5. Command line (planned growth)
+
+Today: `vlp-process <scan> [-f pcd,e57,las] [-o out] [--mount mount.json]`.
+Planned subcommands, keeping today's form working as the default:
 
 ```
 vlp-process import  E:\                      # copy new scans off the SD card into the project folder
 vlp-process process <project> [<scan>...]    # raw -> point cloud with project settings
-          --format pcd,e57,las  --return strongest|last|both
 vlp-process calibrate <project> <scan>       # solve mount offsets from a calibration scan
 vlp-process report  <project> <scan>
 vlp-process view    <file or scan>           # optional, needs open3d
@@ -188,24 +194,21 @@ vlp-process view    <file or scan>           # optional, needs open3d
 
 ## 6. Windows / Python
 
-- Leon_ProArt's default Python is 3.15. **Open3D has no 3.15 wheel yet**
-  (0.20.0 ships cp310–cp314, checked 2026-12-06); numpy, scipy and laspy
-  are fine on 3.15. Plan: the tool runs in its own venv on **Python 3.13**
-  (already installed for ESP-IDF), created by a one-line setup script, so
-  the optional viewer/registration parts work.
-- Installed with `pip install -e pc_tool/vlp_process` in that venv; a
-  desktop shortcut / `.bat` later if there's a GUI.
+- The core needs only numpy (scipy optional) and runs on any Python 3.10+.
+- Open3D (viewer, outlier removal, registration) has **no Python 3.15
+  wheel yet** (0.20.0 ships cp310–cp314, checked 2026-12-06), so install
+  with `py -3.13 -m pip install -e pc_tool` as the README already says,
+  ideally in its own venv so it doesn't touch the ESP-IDF one.
 
-## 7. Build order
+## 7. Build order from here
 
-1. Synthetic scan generator + pcap/head-record reader (format agreed with the firmware).
-2. VLP-16 decode (single, dual) checked against a real VLP capture
-   (VeloView sample or a 10 s capture from Leon's puck via the Pi or PC).
-3. Clock fit + angle(t) + geometry → PCD from a synthetic scan.
-4. Filters, LAS, E57, report.
-5. Mount-offset calibration on synthetic, then real calibration scans.
-6. Import from SD, project settings.
-7. GUI / viewer / registration, depending on the answers below.
+1. Run the existing tool on a real capture (first P4 scan, or a short VLP
+   capture) and compare with a Pi scan of the same room.
+2. Filters + scan report.
+3. Mount-offset calibration on simulated, then real calibration scans.
+4. Per-laser calibration file, if one exists (Q6).
+5. Import from SD + project folders (Q2, Q3).
+6. GUI / viewer / registration depending on Q1, Q4, Q5.
 
 ## 8. Open questions, batch 1
 
@@ -220,4 +223,4 @@ See the thread "Outline the PC processing app"; answers get folded in here.
 7. Which filters matter.
 8. Colour: intensity only?
 9. More than one turn: keep everything or trim?
-10. How the puck sits on the head.
+10. How the puck sits on the head: confirm the Pi mount values (roll 90°, pitch 135°) still describe it, and the direction of turn.
