@@ -1,0 +1,81 @@
+# VLP_LIDAR wiring: ESP32-P4-NANO (draft, check before soldering)
+
+**Check every pin against the silkscreen on your board before wiring.** These
+were taken from the Waveshare ESP32-P4-NANO schematic and the ESP-IDF
+defaults for this board. The firmware reads all of them from
+`firmware/vlp_head/main/Kconfig.projbuild`, so if a pin has to move, change it
+in `idf.py menuconfig` (VLP_LIDAR menu), not in the code.
+
+## Pins used by the board itself (do not use)
+
+| GPIO | Used by |
+|---|---|
+| 28, 29, 30, 34, 35, 49, 50 | Ethernet RMII to the IP101 PHY |
+| 31, 52 | Ethernet MDC, MDIO |
+| 51 | Ethernet PHY reset |
+| 39–44 | microSD (SDIO) |
+| 45 | microSD power switch |
+| 14–19 | ESP32-C6 WiFi link (SDIO) |
+| 54 | ESP32-C6 reset |
+| 7, 8 | I2C to the audio codec |
+| 9–13, 53 | Audio codec I2S and amplifier enable |
+| 0, 35–38 | Boot strapping pins: avoid |
+| 24, 25 | USB |
+
+## Our connections
+
+All on the P2 header unless noted.
+
+| Function | GPIO | Goes to | Notes |
+|---|---|---|---|
+| RS485 TX | **5** | MAX3483 DI | UART1 |
+| RS485 RX | **6** | MAX3483 RO | UART1 |
+| RS485 direction | **32** | MAX3483 DE **and** /RE tied together | Driven by the UART in hardware (RS485 half-duplex mode) |
+| Start button | **46** | Button to GND | Internal pull-up, no resistor needed |
+| Status indicator | **47** | WS2812 DIN (through a 330 Ω resistor) | See note below |
+| Battery voltage | **21** | Middle of the divider | ADC1, see below |
+| Spare | 20, 22, 48 | | 20 and 22 are also ADC1 |
+
+### MAX3483 module
+
+- VCC to the P4's **3.3 V** (the MAX3483 is a 3.3 V part; do not use 5 V).
+- GND to GND.
+- A and B to the MKS SERVO42D's A and B. If nothing answers at first, swap
+  A and B; labels differ between makers.
+- One 120 Ω termination across A–B at each end is normal for long runs; for
+  a short cable inside the head it usually works without.
+
+### Battery divider (Makita 18 V, 21.0 V full)
+
+```
+Battery + ── 100 kΩ ──┬── GPIO21
+                      ├── 12 kΩ ── GND
+                      └── 100 nF ── GND
+```
+
+21.0 V gives about 2.25 V on the pin. 1 % resistors. The firmware's scale
+factor is `(100 + 12) / 12` and can be fine-tuned in menuconfig after
+measuring the real battery with a multimeter.
+
+### Status indicator (not decided yet)
+
+The firmware drives a WS2812 strip or ring on GPIO47 (number of LEDs set in
+menuconfig, default 12). A WS2812 runs from 5 V; its data input usually
+accepts the P4's 3.3 V signal, but if it flickers, add a 74AHCT125 level
+shifter. Use the 5 V from the buck converter for the LEDs, not the P4's 3.3 V.
+
+### Power
+
+```
+Makita 18 V ── 12 V regulator ──┬── VLP-16 interface box
+                                ├── MKS SERVO42D
+                                └── 12→5 V buck ── ESP32-P4-NANO 5 V pin (or USB-C)
+```
+
+Connect all grounds together (battery −, MKS GND, P4 GND, RS485 module GND).
+
+### Ethernet
+
+VLP-16 interface box RJ45 straight to the P4-NANO's RJ45. The P4 uses the
+static address **192.168.1.100**, the same as the Pi did, so the VLP needs no
+changes.

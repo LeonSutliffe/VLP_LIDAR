@@ -1,4 +1,4 @@
-# VLP_LIDAR on ESP32-P4-NANO: architecture outline (draft 4)
+# VLP_LIDAR on ESP32-P4-NANO: architecture outline (draft 5)
 
 Status: **draft for discussion, updated 2026-12-06** with Leon's answers to
 question batches 1–3. Nothing here is built yet. Items marked **(Q)** wait on an
@@ -190,7 +190,7 @@ Served by the P4, one self-contained HTML file. It does only this
 - set the **project name** (scan folders go under it)
 - **name** the next scan (default: date + time)
 - **calibrate** the system = run a **mount-offset calibration scan**
-  (fixed settings, flagged `calibration` in scan.json; the PC tool works
+  (fixed: one turn at 2 RPM = 30 s, flagged `calibration` in scan.json; the PC tool works
   out the mount offsets from it and resets the staleness count)
 - enter **RPM** and **scan duration**
 - **release stall** (MKS 0x3D)
@@ -270,6 +270,17 @@ Batch 3 (2026-12-06): keep turning until the duration is up ·
 settings-menu button with a "disconnect the base" warning · 12 V from a
 drill battery through a 12 V regulator · phone not needed once settings
 are saved; the onboard button starts the next scan.
+
+2026-12-06: calibration scan is one turn at **2 RPM (30 s)** (smoother on
+the stepper); code goes straight onto main.
+
+## Code as built (first version, 2026-12-06)
+
+The firmware is one ESP-IDF component (`firmware/vlp_head/main/`) rather than
+the split listed in section 5: `mks.c`, `vlp_rx.c`, `rawlog.c`, `scan.c`,
+`io.c` (button, indicator, battery), `webui.c` + `index.html`, `settings.c`.
+Pins: `WIRING.md`. File format: `RAW_FORMAT.md`. First power-up:
+`BRINGUP.md`. PC tool: `pc_tool/` (tested on simulated scans).
 
 ## 10. Open questions
 

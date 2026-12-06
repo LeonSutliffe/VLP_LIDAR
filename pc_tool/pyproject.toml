@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vlp-process"
+version = "0.1.0"
+description = "Turn VLP_LIDAR raw scans (scan.pcap) into PCD, E57 or LAS"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+vlp-process = "vlp_process.cli:main"
+
+[tool.setuptools]
+packages = ["vlp_process", "vlp_process.writers"]

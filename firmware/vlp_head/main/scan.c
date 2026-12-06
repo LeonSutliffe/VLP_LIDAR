@@ -1,0 +1,496 @@
+// Scan state machine: pre-checks, constant-speed 360° rotation for the set
+// duration, 100 Hz encoder logging, stop, completeness check.
+// Everything that talks to the motor runs in this one task.
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "cJSON.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "mks_frame.h"
+#include "sdkconfig.h"
+#include "vlp_head.h"
+
+static const char *TAG = "scan";
+
+#define CAL_RPM 2.0f                // mount calibration scan: one turn at 2 RPM
+#define CAL_DURATION_S 30
+#define STALE_SCANS 25
+#define STALE_SECONDS (2 * 24 * 3600)
+#define MIN_LIDAR_PPS 100
+#define STOP_TIMEOUT_US 10000000LL
+#define POST_ROLL_US 300000LL
+#define PRE_ROLL_US 300000LL
+#define MAX_CONSECUTIVE_ERRORS 20
+#define HEARTBEAT_MS 1000
+
+static QueueHandle_t s_cmds;
+static SemaphoreHandle_t s_lock;
+static scan_status_t s_st;
+static int s_microstep = 0;
+
+// Per-scan bookkeeping.
+static struct {
+    vlp_settings_t cfg;
+    bool calibration;
+    float rpm;
+    uint32_t duration_s;
+    int64_t t_start, t_motion, t_stop_req, t_stopped;
+    int64_t start_counts, last_counts, min_counts, max_counts;
+    uint32_t enc_samples, enc_errors, consecutive_errors;
+    bool user_stop;
+    char fault[96];
+    char dir[112];
+} sc;
+
+static void set_state(scan_state_t st, const char *msg)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.state = st;
+    if (msg) snprintf(s_st.message, sizeof(s_st.message), "%s", msg);
+    xSemaphoreGive(s_lock);
+    if (msg) ESP_LOGI(TAG, "%s", msg);
+}
+
+void scan_get_status(scan_status_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_st;
+    xSemaphoreGive(s_lock);
+}
+
+esp_err_t scan_command(scan_cmd_t cmd)
+{
+    return xQueueSend(s_cmds, &cmd, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+bool scan_calibration_stale(void)
+{
+    vlp_settings_t c;
+    settings_get(&c);
+    if (c.scans_since_cal >= STALE_SCANS) return true;
+    int64_t now = clock_epoch_s();
+    if (c.last_cal_epoch_s == 0) return true;
+    return now && now - c.last_cal_epoch_s > STALE_SECONDS;
+}
+
+static float counts_to_deg(int64_t c) { return (float)c * 360.0f / MKS_COUNTS_PER_REV; }
+
+// Why a scan can't start right now, or NULL.
+static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
+{
+    static char why[64];
+    *stalled_out = false;
+    if (!rawlog_sd_ok()) return "No SD card (must be FAT32)";
+    if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) return "No data from the VLP-16";
+    uint64_t need = (uint64_t)duration_s * 2000000ULL + 50000000ULL;   // ~2 MB/s worst case
+    if (rawlog_sd_free_bytes() < need) return "SD card is full";
+    uint8_t hw, fw[3];
+    bool cal;
+    if (mks_read_version(&hw, fw, &cal) != ESP_OK) return "Motor driver not answering";
+    if (!s_microstep && mks_read_microstep(&s_microstep) != ESP_OK) return "Motor driver not answering";
+    bool stalled = false;
+    if (mks_read_stall(&stalled) != ESP_OK) return "Motor driver not answering";
+    if (stalled) {
+        *stalled_out = true;
+        return "Motor stalled: release stall first";
+    }
+    if (mks_rpm_to_wire(rpm, s_microstep) < 0) {
+        snprintf(why, sizeof(why), "RPM %.2f not possible at microstep %d", rpm, s_microstep);
+        return why;
+    }
+    if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_REFUSE_MV) return "Battery too low";
+    return NULL;
+}
+
+static void make_scan_name(const vlp_settings_t *c, bool calibration, char *out, size_t n)
+{
+    int64_t now = clock_epoch_s();
+    char stamp[24];
+    if (now) {
+        time_t t = (time_t)now;
+        struct tm tm;
+        gmtime_r(&t, &tm);
+        strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm);
+    } else {
+        snprintf(stamp, sizeof(stamp), "scan_%04u", (unsigned)c->scan_counter + 1);
+    }
+    if (calibration) snprintf(out, n, "calibration_%s", stamp);
+    else if (c->scan_name[0]) snprintf(out, n, "%s", c->scan_name);
+    else snprintf(out, n, "%s", stamp);
+}
+
+static char *header_json(const char *name)
+{
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "format", "vlp_lidar_raw");
+    cJSON_AddNumberToObject(j, "version", 1);
+    cJSON_AddStringToObject(j, "firmware", VLP_FW_VERSION);
+    cJSON_AddStringToObject(j, "project", sc.cfg.project);
+    cJSON_AddStringToObject(j, "scan_name", name);
+    cJSON_AddBoolToObject(j, "calibration", sc.calibration);
+    cJSON_AddNumberToObject(j, "rpm", sc.rpm);
+    cJSON_AddNumberToObject(j, "duration_s", sc.duration_s);
+    cJSON_AddNumberToObject(j, "direction", sc.cfg.direction);
+    cJSON_AddNumberToObject(j, "acc", sc.cfg.acc);
+    cJSON_AddNumberToObject(j, "encoder_counts_per_rev", MKS_COUNTS_PER_REV);
+    cJSON_AddNumberToObject(j, "encoder_sign", 1);
+    cJSON_AddNumberToObject(j, "microstep", s_microstep);
+    cJSON_AddNumberToObject(j, "epoch_offset_us", (double)clock_epoch_offset_us());
+    cJSON_AddNumberToObject(j, "start_counts", (double)sc.start_counts);
+    cJSON_AddNumberToObject(j, "scans_since_calibration", sc.cfg.scans_since_cal);
+    cJSON_AddNumberToObject(j, "vlp_return_mode", vlp_rx_return_mode());
+    cJSON_AddNumberToObject(j, "battery_mv", battery_mv());
+    char *s = cJSON_PrintUnformatted(j);
+    cJSON_Delete(j);
+    return s;
+}
+
+static void add_reason(cJSON *arr, const char *r) { cJSON_AddItemToArray(arr, cJSON_CreateString(r)); }
+
+static char *footer_json(const char **result_out)
+{
+    rawlog_stats_t st;
+    rawlog_get_stats(&st);
+    float turned = counts_to_deg(sc.max_counts - sc.min_counts);
+    cJSON *j = cJSON_CreateObject();
+    cJSON *reasons = cJSON_CreateArray();
+    const char *result = "ok";
+    if (sc.fault[0]) {
+        result = "fail";
+        add_reason(reasons, sc.fault);
+    }
+    if (turned < 360.0f) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "less than a full turn");
+    }
+    if (st.max_lidar_gap_ms > 50) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "gap in lidar data");
+    }
+    if (st.dropped) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "records dropped (SD too slow)");
+    }
+    if (sc.enc_samples && sc.enc_errors * 100 > sc.enc_samples) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "many motor read errors");
+    }
+    if (st.write_error) {
+        result = "fail";
+        add_reason(reasons, "SD write error");
+    }
+    if (sc.user_stop) add_reason(reasons, "stopped by user");
+    cJSON_AddStringToObject(j, "result", result);
+    cJSON_AddItemToObject(j, "reasons", reasons);
+    cJSON_AddBoolToObject(j, "calibration", sc.calibration);
+    cJSON_AddNumberToObject(j, "degrees_turned", turned);
+    cJSON_AddNumberToObject(j, "seconds", (sc.t_stopped - sc.t_start) / 1e6);
+    cJSON_AddNumberToObject(j, "lidar_packets", st.lidar_packets);
+    cJSON_AddNumberToObject(j, "position_packets", st.position_packets);
+    cJSON_AddNumberToObject(j, "max_lidar_gap_ms", st.max_lidar_gap_ms);
+    cJSON_AddNumberToObject(j, "dropped_records", st.dropped);
+    cJSON_AddNumberToObject(j, "sd_stalls", st.sd_stalls);
+    cJSON_AddNumberToObject(j, "bytes", (double)st.bytes);
+    cJSON_AddNumberToObject(j, "encoder_samples", sc.enc_samples);
+    cJSON_AddNumberToObject(j, "encoder_errors", sc.enc_errors);
+    cJSON_AddNumberToObject(j, "battery_mv_end", battery_mv());
+    char *s = cJSON_PrintUnformatted(j);
+    cJSON_Delete(j);
+    *result_out = result;
+    return s;
+}
+
+static void poll_encoder(bool log_it)
+{
+    int64_t counts, t_mid;
+    uint32_t rtt;
+    if (mks_read_cumulative(&counts, &rtt, &t_mid) != ESP_OK) {
+        sc.enc_errors++;
+        sc.consecutive_errors++;
+        return;
+    }
+    sc.consecutive_errors = 0;
+    sc.enc_samples++;
+    sc.last_counts = counts;
+    if (counts < sc.min_counts) sc.min_counts = counts;
+    if (counts > sc.max_counts) sc.max_counts = counts;
+    if (log_it) {
+        uint8_t body[13];
+        memcpy(body, &counts, 8);       // little-endian on the P4
+        memcpy(body + 8, &rtt, 4);
+        body[12] = 0;
+        rawlog_record(t_mid, REC_ENCODER, body, sizeof(body));
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.head_deg = counts_to_deg(counts - sc.start_counts);
+    s_st.mks_ok = true;
+    xSemaphoreGive(s_lock);
+}
+
+static void finish_scan(void)
+{
+    sc.t_stopped = esp_timer_get_time();
+    mks_set_heartbeat_ms(0);
+    const char *result;
+    char *footer = footer_json(&result);
+    esp_err_t err = rawlog_stop(footer, 5000);
+    if (err != ESP_OK && !strcmp(result, "ok")) result = "fail";
+    free(footer);
+
+    vlp_settings_t c;
+    settings_get(&c);
+    c.scan_counter++;
+    if (sc.calibration) {
+        if (strcmp(result, "fail")) {
+            c.scans_since_cal = 0;
+            c.last_cal_epoch_s = clock_epoch_s();
+        }
+    } else {
+        c.scans_since_cal++;
+        c.scan_name[0] = 0;   // a typed name is used once
+    }
+    settings_set(&c);
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    snprintf(s_st.last_result, sizeof(s_st.last_result), "%s", result);
+    snprintf(s_st.last_dir, sizeof(s_st.last_dir), "%s", sc.dir);
+    s_st.progress = 1.0f;
+    xSemaphoreGive(s_lock);
+    char msg[96];
+    snprintf(msg, sizeof(msg), "Scan %s: %s", !strcmp(result, "ok") ? "complete" : "finished", result);
+    set_state(SCAN_DONE, msg);
+}
+
+static void fault(const char *why)
+{
+    ESP_LOGE(TAG, "fault: %s", why);
+    mks_stop_speed(0);
+    snprintf(sc.fault, sizeof(sc.fault), "%s", why);
+    rawlog_event(esp_timer_get_time(), EV_FAULT, why);
+    if (rawlog_active()) finish_scan();
+    set_state(SCAN_FAULT, why);
+}
+
+static void begin_scan(bool calibration)
+{
+    memset(&sc, 0, sizeof(sc));
+    settings_get(&sc.cfg);
+    sc.calibration = calibration;
+    sc.rpm = calibration ? CAL_RPM : sc.cfg.rpm;
+    sc.duration_s = calibration ? CAL_DURATION_S : sc.cfg.duration_s;
+    set_state(SCAN_PRECHECK, "Checking...");
+    bool stalled;
+    const char *why = precheck(sc.rpm, sc.duration_s, &stalled);
+    if (why) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_st.stalled = stalled;
+        xSemaphoreGive(s_lock);
+        set_state(SCAN_FAULT, why);
+        return;
+    }
+    if (mks_read_cumulative(&sc.start_counts, NULL, NULL) != ESP_OK) {
+        set_state(SCAN_FAULT, "Motor driver not answering");
+        return;
+    }
+    sc.min_counts = sc.max_counts = sc.last_counts = sc.start_counts;
+    char name[48];
+    make_scan_name(&sc.cfg, calibration, name, sizeof(name));
+    char *hdr = header_json(name);
+    esp_err_t err = rawlog_start(sc.cfg.project, name, hdr, sc.dir, sizeof(sc.dir));
+    free(hdr);
+    if (err != ESP_OK) {
+        set_state(SCAN_FAULT, "Could not create the scan file");
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.calibration_scan = calibration;
+    s_st.progress = 0;
+    s_st.last_result[0] = 0;
+    xSemaphoreGive(s_lock);
+    sc.t_start = esp_timer_get_time();
+    set_state(SCAN_SPINUP, calibration ? "Calibration scan running" : "Scanning");
+}
+
+static void run_encoder_calibration(void)
+{
+    set_state(SCAN_ENCODER_CAL, "Encoder calibration running (base disconnected!)");
+    mks_set_heartbeat_ms(0);
+    uint8_t result = 0;
+    esp_err_t err = mks_calibrate_encoder(120000, &result);
+    if (err == ESP_OK && result == 1) set_state(SCAN_DONE, "Encoder calibration succeeded");
+    else set_state(SCAN_FAULT, err == ESP_OK ? "Encoder calibration failed" : "Encoder calibration: no answer");
+    s_microstep = 0;
+}
+
+static void scan_task(void *arg)
+{
+    const TickType_t period = pdMS_TO_TICKS(1000 / CONFIG_VLP_ENCODER_POLL_HZ);
+    TickType_t wake = xTaskGetTickCount();
+    uint32_t tick = 0;
+    int64_t done_at = 0;
+    for (;;) {
+        vTaskDelayUntil(&wake, period ? period : 1);
+        tick++;
+        int64_t now = esp_timer_get_time();
+        scan_state_t st = s_st.state;
+
+        scan_cmd_t cmd;
+        while (xQueueReceive(s_cmds, &cmd, 0) == pdTRUE) {
+            bool busy = st == SCAN_PRECHECK || st == SCAN_SPINUP || st == SCAN_RUNNING || st == SCAN_SPINDOWN ||
+                        st == SCAN_ENCODER_CAL;
+            switch (cmd) {
+            case CMD_START:
+            case CMD_START_CALIBRATION:
+                if (!busy) begin_scan(cmd == CMD_START_CALIBRATION);
+                break;
+            case CMD_STOP:
+                if (st == SCAN_SPINUP) {
+                    // Motor not started yet: just close the file.
+                    sc.user_stop = true;
+                    rawlog_event(now, EV_USER_STOP, "stop pressed");
+                    sc.t_stop_req = sc.t_stopped = now;
+                    set_state(SCAN_SPINDOWN, "Stopping");
+                } else if (st == SCAN_RUNNING) {
+                    sc.user_stop = true;
+                    rawlog_event(now, EV_USER_STOP, "stop pressed");
+                    sc.duration_s = 0;   // RUNNING sees the time is up and stops
+                }
+                break;
+            case CMD_RELEASE_STALL:
+                if (!busy) {
+                    bool ok = mks_release_stall() == ESP_OK;
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    s_st.stalled = !ok;
+                    xSemaphoreGive(s_lock);
+                    set_state(SCAN_IDLE, ok ? "Stall released" : "Could not release stall");
+                }
+                break;
+            case CMD_ENCODER_CALIBRATION:
+                if (!busy) run_encoder_calibration();
+                break;
+            }
+            st = s_st.state;
+        }
+
+        switch (st) {
+        case SCAN_SPINUP:
+            poll_encoder(true);
+            if (now - sc.t_start >= PRE_ROLL_US) {
+                int wire = mks_rpm_to_wire(sc.rpm, s_microstep);
+                mks_set_heartbeat_ms(HEARTBEAT_MS);
+                if (mks_run_speed(sc.cfg.direction, (uint16_t)wire, sc.cfg.acc) != ESP_OK) {
+                    fault("Motor did not accept the start command");
+                    break;
+                }
+                sc.t_motion = esp_timer_get_time();
+                rawlog_event(sc.t_motion, EV_MOTOR_START, NULL);
+                set_state(SCAN_RUNNING, NULL);
+            }
+            break;
+        case SCAN_RUNNING:
+            poll_encoder(true);
+            if (sc.consecutive_errors >= MAX_CONSECUTIVE_ERRORS) {
+                fault("Lost contact with the motor driver");
+                break;
+            }
+            if (tick % 50 == 0) {
+                bool stalled = false;
+                if (mks_read_stall(&stalled) == ESP_OK && stalled) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    s_st.stalled = true;
+                    xSemaphoreGive(s_lock);
+                    fault("Motor stalled");
+                    break;
+                }
+            }
+            {
+                float p = sc.duration_s ? (float)(now - sc.t_motion) / (sc.duration_s * 1e6f) : 1.0f;
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_st.progress = p > 1 ? 1 : p;
+                xSemaphoreGive(s_lock);
+            }
+            if (now - sc.t_motion >= (int64_t)sc.duration_s * 1000000LL) {
+                mks_stop_speed(sc.cfg.acc);
+                sc.t_stop_req = esp_timer_get_time();
+                rawlog_event(sc.t_stop_req, EV_STOP_REQUESTED, NULL);
+                set_state(SCAN_SPINDOWN, "Stopping");
+            }
+            break;
+        case SCAN_SPINDOWN: {
+            poll_encoder(true);
+            if (!sc.t_stopped && tick % 10 == 0) {
+                uint8_t ms = 0;
+                if ((mks_read_motor_status(&ms) == ESP_OK && ms == 1) || now - sc.t_stop_req > STOP_TIMEOUT_US) {
+                    sc.t_stopped = now;
+                    rawlog_event(now, EV_MOTOR_STOPPED, NULL);
+                }
+            }
+            if (sc.t_stopped && now - sc.t_stopped >= POST_ROLL_US) {
+                finish_scan();
+                done_at = esp_timer_get_time();
+            }
+            break;
+        }
+        case SCAN_DONE:
+        case SCAN_FAULT:
+            if (!done_at) done_at = now;
+            // Results stay on the indicator for 10 s, then back to idle.
+            if (now - done_at > 10000000LL) {
+                done_at = 0;
+                set_state(SCAN_IDLE, "Ready");
+            }
+            // fall through: keep the idle readiness check running
+        case SCAN_IDLE:
+            if (tick % 50 == 0) {
+                // 2 Hz: angle for the phone + "would a scan start?" for the indicator.
+                poll_encoder(false);
+                bool stalled = false;
+                if (mks_read_stall(&stalled) != ESP_OK) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    s_st.mks_ok = false;
+                    xSemaphoreGive(s_lock);
+                }
+                const char *why = NULL;
+                if (!rawlog_sd_ok()) why = "No SD card";
+                else if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) why = "No data from the VLP-16";
+                else if (!s_st.mks_ok) why = "Motor driver not answering";
+                else if (stalled) why = "Motor stalled";
+                else if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_REFUSE_MV) why = "Battery too low";
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_st.ready = why == NULL;
+                s_st.stalled = stalled;
+                snprintf(s_st.not_ready_reason, sizeof(s_st.not_ready_reason), "%s", why ? why : "");
+                xSemaphoreGive(s_lock);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+esp_err_t scan_init(void)
+{
+    s_lock = xSemaphoreCreateMutex();
+    s_cmds = xQueueCreate(8, sizeof(scan_cmd_t));
+    s_st.state = SCAN_IDLE;
+    snprintf(s_st.message, sizeof(s_st.message), "Ready");
+    esp_err_t err = mks_init();
+    if (err != ESP_OK) return err;
+    if (mks_read_microstep(&s_microstep) == ESP_OK) {
+        ESP_LOGI(TAG, "MKS answering, microstep %d", s_microstep);
+        s_st.mks_ok = true;
+    } else {
+        ESP_LOGW(TAG, "MKS not answering yet");
+        s_microstep = 0;
+    }
+    mks_set_heartbeat_ms(0);
+    xTaskCreatePinnedToCore(scan_task, "scan", 6144, NULL, 18, NULL, 1);
+    return ESP_OK;
+}

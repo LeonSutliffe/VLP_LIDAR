@@ -1,0 +1,7 @@
+idf_component_register(
+    SRCS "main.c" "mks.c" "vlp_rx.c" "rawlog.c" "scan.c" "settings.c" "io.c" "webui.c"
+    INCLUDE_DIRS "."
+    EMBED_TXTFILES "index.html"
+    REQUIRES esp_driver_uart esp_driver_gpio esp_adc esp_eth esp_netif esp_event esp_timer
+             esp_http_server esp_wifi nvs_flash fatfs sdmmc esp_driver_sdmmc esp_ringbuf json lwip vfs
+)

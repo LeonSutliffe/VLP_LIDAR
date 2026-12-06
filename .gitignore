@@ -24,3 +24,12 @@ web/tilt_axis_gui_full/scans/
 
 # Claude Code session-local runtime state, not project config
 .claude/scheduled_tasks.lock
+
+# ESP-IDF build output and per-machine config
+firmware/vlp_head/build/
+firmware/vlp_head/managed_components/
+firmware/vlp_head/sdkconfig
+firmware/vlp_head/sdkconfig.old
+firmware/vlp_head/dependencies.lock
+firmware/vlp_head/test_host/frames.pcap
+firmware/vlp_head/test_host/test_frames

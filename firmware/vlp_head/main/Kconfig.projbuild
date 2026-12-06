@@ -1,0 +1,75 @@
+menu "VLP_LIDAR"
+
+    menu "Pins"
+        config VLP_RS485_TX_GPIO
+            int "RS485 TX (to MAX3483 DI)"
+            default 5
+        config VLP_RS485_RX_GPIO
+            int "RS485 RX (from MAX3483 RO)"
+            default 6
+        config VLP_RS485_DE_GPIO
+            int "RS485 direction (MAX3483 DE + /RE tied)"
+            default 32
+        config VLP_BUTTON_GPIO
+            int "Start button (to GND, internal pull-up)"
+            default 46
+        config VLP_LED_GPIO
+            int "Status indicator WS2812 data"
+            default 47
+        config VLP_BATTERY_GPIO
+            int "Battery divider (ADC1 pin), -1 = none"
+            default 21
+        config VLP_SD_POWER_GPIO
+            int "microSD power switch GPIO (active low), -1 = none"
+            default 45
+    endmenu
+
+    menu "Motor (MKS SERVO42D)"
+        config VLP_MKS_UART_NUM
+            int "UART number"
+            default 1
+        config VLP_MKS_BAUD
+            int "Baud rate"
+            default 115200
+        config VLP_MKS_ADDRESS
+            int "Slave address"
+            default 1
+        config VLP_ENCODER_POLL_HZ
+            int "Encoder read rate during a scan (Hz)"
+            default 100
+    endmenu
+
+    menu "Status indicator"
+        config VLP_LED_COUNT
+            int "Number of WS2812 LEDs (0 = no indicator)"
+            default 12
+        config VLP_LED_BRIGHTNESS
+            int "Brightness 0-255"
+            default 40
+    endmenu
+
+    menu "Battery"
+        config VLP_BATTERY_RATIO_X1000
+            int "Divider ratio x1000 ((100k+12k)/12k = 9333)"
+            default 9333
+        config VLP_BATTERY_WARN_MV
+            int "Warn below (mV)"
+            default 16500
+        config VLP_BATTERY_REFUSE_MV
+            int "Refuse to start a scan below (mV)"
+            default 15500
+    endmenu
+
+    menu "Network"
+        config VLP_ETH_IP
+            string "P4 Ethernet address (VLP-16 side)"
+            default "192.168.1.100"
+        config VLP_AP_SSID
+            string "WiFi hotspot name"
+            default "VLP_LIDAR"
+        config VLP_AP_DEFAULT_PASS
+            string "WiFi hotspot default password (8+ chars)"
+            default "vlplidar1"
+    endmenu
+
+endmenu

@@ -1,0 +1,134 @@
+// Shared declarations for the VLP_LIDAR head firmware.
+// Design: docs/esp32p4/ARCHITECTURE.md. Raw format: docs/esp32p4/RAW_FORMAT.md.
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "esp_err.h"
+
+#define VLP_FW_VERSION "0.1.0"
+
+// ---------- settings (settings.c) ----------
+typedef struct {
+    char project[48];
+    char scan_name[48];        // name for the next scan; cleared after use
+    float rpm;
+    uint32_t duration_s;
+    uint8_t direction;         // 0 or 1, MKS direction bit
+    uint8_t acc;               // MKS acceleration byte for start/stop ramps
+    uint32_t scans_since_cal;
+    int64_t last_cal_epoch_s;  // 0 = never / unknown
+    uint32_t scan_counter;
+    char wifi_ssid[33];
+    char wifi_pass[65];
+    char ap_pass[65];
+} vlp_settings_t;
+
+esp_err_t settings_init(void);
+void settings_get(vlp_settings_t *out);
+esp_err_t settings_set(const vlp_settings_t *in);   // validates + saves to NVS
+
+// Wall clock from the phone. 0 until set.
+void clock_set_epoch_us(int64_t epoch_us);
+int64_t clock_epoch_offset_us(void);                 // epoch_us - esp_timer_get_time()
+int64_t clock_epoch_s(void);                         // 0 if unknown
+
+// ---------- MKS SERVO42D over RS485 (mks.c) ----------
+#define MKS_COUNTS_PER_REV 16384
+esp_err_t mks_init(void);
+esp_err_t mks_read_version(uint8_t *hw, uint8_t fw[3], bool *calibrated);
+esp_err_t mks_read_microstep(int *microstep);
+esp_err_t mks_read_cumulative(int64_t *counts, uint32_t *rtt_us, int64_t *t_mid_us);
+esp_err_t mks_read_stall(bool *stalled);
+esp_err_t mks_release_stall(void);
+esp_err_t mks_read_motor_status(uint8_t *status);   // 1 = stopped
+esp_err_t mks_set_enable(bool en);
+esp_err_t mks_run_speed(uint8_t dir, uint16_t wire_speed, uint8_t acc);
+esp_err_t mks_stop_speed(uint8_t acc);
+esp_err_t mks_set_heartbeat_ms(uint32_t ms);
+esp_err_t mks_calibrate_encoder(uint32_t timeout_ms, uint8_t *result); // 1 ok, 2 failed
+uint32_t mks_error_count(void);
+
+// ---------- VLP-16 receive over Ethernet (vlp_rx.c) ----------
+esp_err_t vlp_rx_init(void);
+uint32_t vlp_rx_packets_per_s(void);
+uint8_t vlp_rx_return_mode(void);                    // 0x37/0x38/0x39, 0 unknown
+bool vlp_rx_link_up(void);
+
+// ---------- raw logger to SD (rawlog.c) ----------
+#define REC_ENCODER 1
+#define REC_EVENT   2
+#define REC_HEADER  3
+#define REC_FOOTER  4
+#define REC_BATTERY 5
+
+#define EV_MOTOR_START     1
+#define EV_SPEED_REACHED   2
+#define EV_STOP_REQUESTED  3
+#define EV_MOTOR_STOPPED   4
+#define EV_USER_STOP       5
+#define EV_WARNING        10
+#define EV_FAULT          11
+
+typedef struct {
+    uint32_t lidar_packets;
+    uint32_t position_packets;
+    uint32_t max_lidar_gap_ms;
+    uint32_t dropped;          // ring buffer full
+    uint32_t sd_stalls;        // writes slower than 200 ms
+    uint64_t bytes;
+    bool write_error;
+} rawlog_stats_t;
+
+esp_err_t rawlog_init(void);
+bool rawlog_sd_ok(void);
+uint64_t rawlog_sd_free_bytes(void);
+// Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
+esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
+bool rawlog_active(void);
+// Queue one UDP payload for the file. t_us = esp_timer time.
+void rawlog_udp(int64_t t_us, uint32_t src_ip_be, uint16_t sport, uint16_t dport, const void *data, size_t len);
+void rawlog_record(int64_t t_us, uint8_t type, const void *body, size_t len);
+void rawlog_event(int64_t t_us, uint16_t code, const char *text);
+void rawlog_get_stats(rawlog_stats_t *out);
+// Writes the footer, closes the file, writes scan.json. Blocks until done.
+esp_err_t rawlog_stop(const char *footer_json, uint32_t timeout_ms);
+
+// ---------- scan state machine (scan.c) ----------
+typedef enum {
+    SCAN_IDLE = 0, SCAN_PRECHECK, SCAN_SPINUP, SCAN_RUNNING, SCAN_SPINDOWN,
+    SCAN_DONE, SCAN_FAULT, SCAN_ENCODER_CAL,
+} scan_state_t;
+
+typedef enum {
+    CMD_START = 1, CMD_START_CALIBRATION, CMD_STOP, CMD_RELEASE_STALL, CMD_ENCODER_CALIBRATION,
+} scan_cmd_t;
+
+typedef struct {
+    scan_state_t state;
+    bool calibration_scan;
+    char message[96];          // human readable, shown on the phone
+    char last_result[8];       // ok / warn / fail / ""
+    char last_dir[112];
+    float head_deg;            // since scan start (or since boot when idle)
+    float progress;            // 0..1 during a scan
+    bool mks_ok;
+    bool stalled;
+    bool ready;                // pre-checks would pass right now
+    char not_ready_reason[64];
+} scan_status_t;
+
+esp_err_t scan_init(void);
+esp_err_t scan_command(scan_cmd_t cmd);
+void scan_get_status(scan_status_t *out);
+bool scan_calibration_stale(void);
+
+// ---------- button, indicator, battery (io.c) ----------
+esp_err_t io_init(void);
+uint32_t battery_mv(void);       // 0 if no divider fitted
+bool battery_present(void);
+
+// ---------- WiFi + phone page (webui.c) ----------
+esp_err_t webui_init(void);
+const char *webui_ip(void);
