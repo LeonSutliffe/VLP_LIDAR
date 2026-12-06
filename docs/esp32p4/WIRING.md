@@ -32,9 +32,9 @@ All on the P2 header unless noted.
 | RS485 RX | **6** | MAX3483 RO | UART1 |
 | RS485 direction | **32** | MAX3483 DE **and** /RE tied together | Driven by the UART in hardware (RS485 half-duplex mode) |
 | Start button | **46** | Button switch to GND | Internal pull-up, no resistor needed. Short press = start scan, hold 1.5 s = release stall |
-| Button LED red | **47** | Red cathode, through a resistor | Low = on |
-| Button LED green | **48** | Green cathode, through a resistor | Low = on |
-| Button LED blue | **20** | Blue cathode, through a resistor | Low = on |
+| Button LED red | **47** | Red cathode, direct | Low = on |
+| Button LED green | **48** | Green cathode, direct | Low = on |
+| Button LED blue | **20** | Blue cathode, direct | Low = on |
 | Battery voltage | **21** | Middle of the divider | ADC1, see below |
 | Spare | 22 | | Also ADC1 |
 
@@ -59,22 +59,23 @@ Battery + ── 100 kΩ ──┬── GPIO21
 factor is `(100 + 12) / 12` and can be fine-tuned in menuconfig after
 measuring the real battery with a multimeter.
 
-### Start button with built-in LED (common positive)
+### Start button with built-in RGB LED (common positive, resistors built in)
+
+Leon's button (2026-12-06): RGB, common positive, resistors already inside,
+so each colour wires **straight** to its GPIO, no extra parts.
 
 ```
-P4 3.3 V ───────────── LED common + (anode)
-GPIO47 ── R_red ────── LED red  − (cathode)
-GPIO48 ── R_green ──── LED green − (cathode)     (only the colours your
-GPIO20 ── R_blue ───── LED blue − (cathode)       button actually has)
-GPIO46 ─────────────── switch ── GND
+P4 3.3 V ───── LED common + (anode)
+GPIO47 ─────── LED red   −
+GPIO48 ─────── LED green −
+GPIO20 ─────── LED blue  −
+GPIO46 ─────── switch ── GND
 ```
 
 - Common + goes to the P4's **3.3 V**, never 5 V: the P4 pins are not 5 V
   tolerant, and with 5 V on the anode the LED could not be turned fully off.
-- Series resistor per colour, for about 5 mA from 3.3 V:
-  red ≈ **220 Ω** (Vf ≈ 2.0 V); green/blue/white ≈ **47 Ω** (Vf ≈ 3.0 V).
-  If the button's datasheet says the LED already has a resistor built in
-  (often marked "3 V" for that reason), wire it straight to the GPIO.
+- No series resistors: they're built into the button. (A button without
+  them would need about 220 Ω for red and 47 Ω for green/blue.)
 - A single-colour LED works too: wire its cathode to GPIO47 and set the
   unused colours to -1 in menuconfig. Every state has its own blink pattern,
   so it still reads without colour.
