@@ -19,6 +19,7 @@ typedef struct {
     uint8_t acc;               // MKS acceleration byte for start/stop ramps
     uint32_t scans_since_cal;
     int64_t last_cal_epoch_s;  // 0 = never / unknown
+    char cal_at[40];           // calibrated_at last seen in /sdcard/vlp_calibration.json
     uint32_t scan_counter;
     char wifi_ssid[33];
     char wifi_pass[65];

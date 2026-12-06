@@ -70,6 +70,7 @@ esp_err_t settings_init(void)
         get_str(h, "wifi_ssid", s.wifi_ssid, sizeof(s.wifi_ssid));
         get_str(h, "wifi_pass", s.wifi_pass, sizeof(s.wifi_pass));
         get_str(h, "ap_pass", s.ap_pass, sizeof(s.ap_pass));
+        get_str(h, "cal_at", s.cal_at, sizeof(s.cal_at));
         nvs_close(h);
     }
     ESP_LOGI(TAG, "project=%s rpm=%.3f duration=%us scans since calibration=%u", s.project, s.rpm,
@@ -107,6 +108,7 @@ esp_err_t settings_set(const vlp_settings_t *in)
         nvs_set_str(h, "wifi_ssid", s.wifi_ssid);
         nvs_set_str(h, "wifi_pass", s.wifi_pass);
         nvs_set_str(h, "ap_pass", s.ap_pass);
+        nvs_set_str(h, "cal_at", s.cal_at);
         err = nvs_commit(h);
         nvs_close(h);
     }

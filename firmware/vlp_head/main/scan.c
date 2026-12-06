@@ -28,11 +28,13 @@ static const char *TAG = "scan";
 #define PRE_ROLL_US 300000LL
 #define MAX_CONSECUTIVE_ERRORS 20
 #define HEARTBEAT_MS 1000
+#define CALIBRATION_FILE "/sdcard/vlp_calibration.json"   // written by the PC app
 
 static QueueHandle_t s_cmds;
 static SemaphoreHandle_t s_lock;
 static scan_status_t s_st;
 static int s_microstep = 0;
+static cJSON *s_mount;      // contents of CALIBRATION_FILE, copied into each header
 
 // Per-scan bookkeeping.
 static struct {
@@ -146,9 +148,60 @@ static char *header_json(const char *name)
     cJSON_AddNumberToObject(j, "scans_since_calibration", sc.cfg.scans_since_cal);
     cJSON_AddNumberToObject(j, "vlp_return_mode", vlp_rx_return_mode());
     cJSON_AddNumberToObject(j, "battery_mv", battery_mv());
+    if (s_mount) cJSON_AddItemToObject(j, "mount", cJSON_Duplicate(s_mount, true));
     char *s = cJSON_PrintUnformatted(j);
     cJSON_Delete(j);
     return s;
+}
+
+// "2026-12-06T10:15:00..." -> epoch seconds (UTC), 0 if unparseable.
+static int64_t parse_iso(const char *s)
+{
+    int y, mo, d, h = 0, mi = 0, se = 0;
+    if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) < 3) return 0;
+    static const int cum[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    if (mo < 1 || mo > 12) return 0;
+    int64_t days = (int64_t)(y - 1970) * 365 + ((y - 1969) / 4) + cum[mo - 1] + (d - 1);
+    if (mo > 2 && y % 4 == 0) days++;
+    return days * 86400 + h * 3600 + mi * 60 + se;
+}
+
+// Reads the calibration the PC app put on the SD card. Missing or broken is
+// fine: scans then carry no "mount" and the PC app uses its defaults. A new
+// calibrated_at resets the "scans since calibration" count.
+static void load_calibration_file(void)
+{
+    if (s_mount) {
+        cJSON_Delete(s_mount);
+        s_mount = NULL;
+    }
+    if (!rawlog_sd_ok()) return;
+    FILE *f = fopen(CALIBRATION_FILE, "r");
+    if (!f) return;
+    char *buf = malloc(4097);
+    size_t n = buf ? fread(buf, 1, 4096, f) : 0;
+    fclose(f);
+    if (!buf) return;
+    buf[n] = 0;
+    cJSON *j = cJSON_Parse(buf);
+    free(buf);
+    if (!cJSON_IsObject(j)) {
+        cJSON_Delete(j);
+        ESP_LOGW(TAG, "%s unreadable, ignored", CALIBRATION_FILE);
+        return;
+    }
+    s_mount = j;
+    cJSON *at = cJSON_GetObjectItem(j, "calibrated_at");
+    vlp_settings_t c;
+    settings_get(&c);
+    if (cJSON_IsString(at) && strncmp(at->valuestring, c.cal_at, sizeof(c.cal_at) - 1) != 0) {
+        snprintf(c.cal_at, sizeof(c.cal_at), "%s", at->valuestring);
+        c.scans_since_cal = 0;
+        int64_t t = parse_iso(at->valuestring);
+        c.last_cal_epoch_s = t ? t : clock_epoch_s();
+        settings_set(&c);
+        ESP_LOGI(TAG, "new calibration %s: scan count reset", c.cal_at);
+    }
 }
 
 static void add_reason(cJSON *arr, const char *r) { cJSON_AddItemToArray(arr, cJSON_CreateString(r)); }
@@ -246,12 +299,9 @@ static void finish_scan(void)
     vlp_settings_t c;
     settings_get(&c);
     c.scan_counter++;
-    if (sc.calibration) {
-        if (strcmp(result, "fail")) {
-            c.scans_since_cal = 0;
-            c.last_cal_epoch_s = clock_epoch_s();
-        }
-    } else {
+    // The count resets when the PC app writes a new calibration file (see
+    // load_calibration_file), not when the calibration scan is taken.
+    if (!sc.calibration) {
         c.scans_since_cal++;
         c.scan_name[0] = 0;   // a typed name is used once
     }
@@ -282,6 +332,8 @@ static void begin_scan(bool calibration)
     memset(&sc, 0, sizeof(sc));
     settings_get(&sc.cfg);
     sc.calibration = calibration;
+    load_calibration_file();
+    settings_get(&sc.cfg);   // the count may have just been reset
     sc.rpm = calibration ? CAL_RPM : sc.cfg.rpm;
     sc.duration_s = calibration ? CAL_DURATION_S : sc.cfg.duration_s;
     set_state(SCAN_PRECHECK, "Checking...");
@@ -492,6 +544,7 @@ esp_err_t scan_init(void)
         s_microstep = 0;
     }
     mks_set_heartbeat_ms(0);
+    load_calibration_file();
     xTaskCreatePinnedToCore(scan_task, "scan", 6144, NULL, 18, NULL, 1);
     return ESP_OK;
 }

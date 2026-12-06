@@ -62,9 +62,21 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
   "microstep": 128,
   "epoch_offset_us": 1765015500000000,
   "start_counts": 123456,
-  "scans_since_calibration": 3
+  "scans_since_calibration": 3,
+  "mount": { "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "...": "..." }
 }
 ```
+
+`mount` is optional. At the start of every scan the head reads
+`/sdcard/vlp_calibration.json` (written by the PC app) and copies the JSON
+object into the header unchanged. If the file is missing or unreadable the
+key is left out and the scan goes ahead. Fields the PC app writes:
+`mount_roll_deg`, `mount_pitch_deg`, `mount_yaw_deg`, `mount_x`, `mount_y`,
+`mount_z`, `calibrated_at` (ISO time), `source_scan`, `solver_version`.
+
+When `calibrated_at` differs from the value the head last saw, the head
+resets its "scans since calibration" count (staleness: 25 scans or 2 days).
+Taking a calibration scan does not reset it by itself; the new file does.
 
 ### FOOTER JSON
 
