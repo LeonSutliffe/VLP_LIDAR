@@ -2,7 +2,7 @@
 # Installed as ~/.config/labwc/autostart (labwc's startup-script
 # convention, run once when the compositor starts). Launches the onboard
 # status display (web/tilt_axis_gui/status.html) in true kiosk mode on
-# the 480x320 GPIO panel. Waits for tpl-gui-http.service to actually be
+# the 480x320 GPIO panel. Waits for vlp-gui-http.service to actually be
 # serving before launching, rather than a fixed sleep, since boot-time
 # ordering between the desktop session and that service isn't otherwise
 # guaranteed.

@@ -2,10 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>TPL — Terrestrial Panning Lidar</title>
+<title>VLP_LIDAR</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/png" href="../../branding/export/tpl_logo_color_128.png">
-<link rel="apple-touch-icon" href="../../branding/export/tpl_logo_color_256.png">
 <style>
   /* Bahnschrift is Windows-native (a DIN-derived engineering/signage face)
      -- declared via local() rather than a data URI: it's already on this
@@ -64,7 +62,6 @@
   /* Brand mark, inlined (not <img src>) so `currentColor` in the SVG's own
      fill/stroke picks up --accent like every other panel accent -- an
      <img>-referenced SVG can't inherit page CSS this way. */
-  .brand-logo { height: 26px; width: auto; color: var(--accent); flex: none; }
   .conn-row { display: flex; align-items: center; gap: 6px; }
   .conn-row input {
     width: 220px;
@@ -344,52 +341,7 @@
 <body>
 
 <header>
-  <svg class="brand-logo" viewBox="0 -20 400 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <g stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none">
-      <line x1="46" y1="22" x2="2" y2="30"/>
-      <line x1="46" y1="22" x2="10" y2="4"/>
-      <line x1="46" y1="22" x2="22" y2="-8"/>
-    </g>
-    <g fill="currentColor">
-      <circle cx="2" cy="30" r="4.5"/>
-      <circle cx="10" cy="4" r="3.5"/>
-      <circle cx="22" cy="-8" r="3"/>
-      <rect x="51" y="25" width="95" height="9"/>
-      <rect x="40" y="40" width="104" height="10"/>
-      <rect x="75" y="55" width="26" height="11"/>
-      <rect x="73" y="70" width="26" height="11"/>
-      <rect x="71" y="85" width="26" height="11"/>
-      <rect x="69" y="100" width="26" height="11"/>
-      <rect x="67" y="115" width="26" height="11"/>
-      <rect x="66" y="130" width="26" height="11"/>
-      <rect x="64" y="145" width="26" height="11"/>
-      <rect x="62" y="160" width="26" height="11"/>
-      <rect x="186" y="25" width="80" height="9"/>
-      <rect x="175" y="40" width="20" height="10"/>
-      <rect x="244" y="40" width="20" height="10"/>
-      <rect x="168" y="55" width="26" height="11"/>
-      <rect x="237" y="55" width="26" height="11"/>
-      <rect x="166" y="70" width="26" height="11"/>
-      <rect x="235" y="70" width="26" height="11"/>
-      <rect x="164" y="85" width="95" height="11"/>
-      <rect x="162" y="100" width="26" height="11"/>
-      <rect x="160" y="115" width="26" height="11"/>
-      <rect x="159" y="130" width="26" height="11"/>
-      <rect x="157" y="145" width="26" height="11"/>
-      <rect x="155" y="160" width="26" height="11"/>
-      <rect x="306" y="25" width="11" height="9"/>
-      <rect x="295" y="40" width="20" height="10"/>
-      <rect x="288" y="55" width="26" height="11"/>
-      <rect x="286" y="70" width="26" height="11"/>
-      <rect x="284" y="85" width="26" height="11"/>
-      <rect x="282" y="100" width="26" height="11"/>
-      <rect x="280" y="115" width="26" height="11"/>
-      <rect x="279" y="130" width="26" height="11"/>
-      <rect x="277" y="145" width="26" height="11"/>
-      <rect x="275" y="160" width="95" height="11"/>
-    </g>
-  </svg>
-  <h1>Terrestrial Panning Lidar</h1>
+  <h1>VLP_LIDAR</h1>
   <div class="conn-row">
     <span id="connDot" class="dot"></span>
     <input id="wsUrl" type="text" value="ws://localhost:9090">
@@ -615,7 +567,7 @@
       </div>
       <div id="scansList"></div>
       <div class="modal-error" id="scansListError"></div>
-      <div class="hint">Every scan saves here first, on the Pi's own SD card -- much faster than the USB stick -- and each one is downloadable straight from this page. "Export to USB" copies a scan onto the removable drive at /media/tpl/LIDAR for offline transport; "Delete" only removes the local copy here, never an already-exported USB copy.</div>
+      <div class="hint">Every scan saves here first, on the Pi's own SD card -- much faster than the USB stick -- and each one is downloadable straight from this page. "Export to USB" copies a scan onto the removable drive at /media/vlp/LIDAR for offline transport; "Delete" only removes the local copy here, never an already-exported USB copy.</div>
     </fieldset>
   </div>
 
@@ -4186,7 +4138,7 @@ pollUpdateStatus();
 // Same request/response-over-topic pattern as rename above, backed by
 // scan_aggregator's list_local_scans_request/export_to_usb_request/
 // delete_local_scan_request. The download link needs no request at all --
-// OUTPUT_DIR lives inside tpl-gui-http-full.service's own served folder
+// OUTPUT_DIR lives inside vlp-gui-http-full.service's own served folder
 // (see that constant in node.py), and this page is itself loaded from
 // that same http://<host>:8081 origin (moved here 2026-09-15, off port
 // 8080 -- see README.md/HANDOFF.md), so a plain relative "scans/<name>"

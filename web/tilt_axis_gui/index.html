@@ -2,10 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>TPL — Simplified</title>
+<title>VLP_LIDAR — Simplified</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/png" href="../../branding/export/tpl_logo_color_128.png">
-<link rel="apple-touch-icon" href="../../branding/export/tpl_logo_color_256.png">
 <style>
   /* Same "Hardened Control Room" design tokens as the full GUI
      (web/tilt_axis_gui_full/index.html) and the onboard kiosk
@@ -57,7 +55,6 @@
     flex-wrap: wrap;
   }
   header h1 { font-size: 16px; margin: 0; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; }
-  .brand-logo { height: 26px; width: auto; color: var(--accent); flex: none; }
   .conn-row { display: flex; align-items: center; gap: 6px; }
   .conn-row input { width: 170px; }
   .dot {
@@ -299,52 +296,7 @@
 <body>
 
 <header>
-  <svg class="brand-logo" viewBox="0 -20 400 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <g stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none">
-      <line x1="46" y1="22" x2="2" y2="30"/>
-      <line x1="46" y1="22" x2="10" y2="4"/>
-      <line x1="46" y1="22" x2="22" y2="-8"/>
-    </g>
-    <g fill="currentColor">
-      <circle cx="2" cy="30" r="4.5"/>
-      <circle cx="10" cy="4" r="3.5"/>
-      <circle cx="22" cy="-8" r="3"/>
-      <rect x="51" y="25" width="95" height="9"/>
-      <rect x="40" y="40" width="104" height="10"/>
-      <rect x="75" y="55" width="26" height="11"/>
-      <rect x="73" y="70" width="26" height="11"/>
-      <rect x="71" y="85" width="26" height="11"/>
-      <rect x="69" y="100" width="26" height="11"/>
-      <rect x="67" y="115" width="26" height="11"/>
-      <rect x="66" y="130" width="26" height="11"/>
-      <rect x="64" y="145" width="26" height="11"/>
-      <rect x="62" y="160" width="26" height="11"/>
-      <rect x="186" y="25" width="80" height="9"/>
-      <rect x="175" y="40" width="20" height="10"/>
-      <rect x="244" y="40" width="20" height="10"/>
-      <rect x="168" y="55" width="26" height="11"/>
-      <rect x="237" y="55" width="26" height="11"/>
-      <rect x="166" y="70" width="26" height="11"/>
-      <rect x="235" y="70" width="26" height="11"/>
-      <rect x="164" y="85" width="95" height="11"/>
-      <rect x="162" y="100" width="26" height="11"/>
-      <rect x="160" y="115" width="26" height="11"/>
-      <rect x="159" y="130" width="26" height="11"/>
-      <rect x="157" y="145" width="26" height="11"/>
-      <rect x="155" y="160" width="26" height="11"/>
-      <rect x="306" y="25" width="11" height="9"/>
-      <rect x="295" y="40" width="20" height="10"/>
-      <rect x="288" y="55" width="26" height="11"/>
-      <rect x="286" y="70" width="26" height="11"/>
-      <rect x="284" y="85" width="26" height="11"/>
-      <rect x="282" y="100" width="26" height="11"/>
-      <rect x="280" y="115" width="26" height="11"/>
-      <rect x="279" y="130" width="26" height="11"/>
-      <rect x="277" y="145" width="26" height="11"/>
-      <rect x="275" y="160" width="95" height="11"/>
-    </g>
-  </svg>
-  <h1>TPL</h1>
+  <h1>VLP_LIDAR</h1>
   <div class="conn-row">
     <span id="connDot" class="dot"></span>
     <button id="connectBtn">Connect</button>
@@ -2148,8 +2100,8 @@ document.getElementById('settingsFileModal').addEventListener('click', (evt) => 
 // ("OUTPUT_DIR lives inside this page's own served folder, so download
 // links are plain relative scans/<name> links") is only true for ITSELF
 // -- OUTPUT_DIR is web/tilt_axis_gui_full/scans (node.py), served by
-// tpl-gui-http-full.service on port 8081, not this page's own folder
-// (web/tilt_axis_gui, tpl-gui-http.service, port 8080). A bare relative
+// vlp-gui-http-full.service on port 8081, not this page's own folder
+// (web/tilt_axis_gui, vlp-gui-http.service, port 8080). A bare relative
 // "scans/<name>" link from this page 404s (no such folder under 8080's
 // own document root) -- found 2026-09-16 from a real "file wasn't
 // available on site" report. Fixed by pointing download links at
@@ -2470,7 +2422,7 @@ function rosbridgeUrl() {
 }
 
 // Same reasoning as rosbridgeUrl() above, for the full GUI's static
-// file server (tpl-gui-http-full.service) instead of rosbridge -- see
+// file server (vlp-gui-http-full.service) instead of rosbridge -- see
 // the Scans-tab comment above for why this page's own origin can't be
 // used for scan download links.
 function scansOrigin() {

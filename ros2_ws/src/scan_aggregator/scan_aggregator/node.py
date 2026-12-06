@@ -100,7 +100,7 @@ SETTINGS_PATH = os.path.expanduser("~/.lidar_scanner_settings.json")
 
 # Local-first scan output -- not a parameter/setting (see README's local
 # scans step): lives inside the full GUI's own served static folder (see
-# tpl-gui-http-full.service, a plain `python3 -m http.server 8081` rooted
+# vlp-gui-http-full.service, a plain `python3 -m http.server 8081` rooted
 # at web/tilt_axis_gui_full/ -- moved here 2026-09-15 alongside index.html
 # itself, off port 8080, see README.md/HANDOFF.md) so every finished scan
 # is downloadable at http://<pi-ip>:8081/scans/<name>.e57 for free, no
@@ -111,17 +111,17 @@ SETTINGS_PATH = os.path.expanduser("~/.lidar_scanner_settings.json")
 # sit on the scan-completion critical path. USB is now purely an
 # explicit, on-demand export target (see export_to_usb_request below),
 # never the live write path.
-OUTPUT_DIR = os.path.expanduser("~/TPL_LIDAR/web/tilt_axis_gui_full/scans")
+OUTPUT_DIR = os.path.expanduser("~/VLP_LIDAR/web/tilt_axis_gui_full/scans")
 
 # Parent of wherever "Export to USB" copies finished scans to -- udisks2
 # auto-mounts removable storage at /media/<user>/<volume label> (see
 # README's USB-storage step), so the actual target directory depends on
 # whatever drive is plugged in right now. Used to be hardcoded to
-# /media/tpl/LIDAR, this rig's own stick's label at the time -- found
+# /media/vlp/LIDAR, this rig's own stick's label at the time -- found
 # 2026-11-09 from a real report that a *different*, perfectly fine drive
 # (same user plugged it in, GUI said "no USB drive mounted" because its
 # label wasn't "LIDAR") was silently rejected. See _find_usb_export_dir.
-USB_MEDIA_ROOT = "/media/tpl"
+USB_MEDIA_ROOT = "/media/vlp"
 
 
 def _find_usb_export_dir() -> str | None:
@@ -1598,14 +1598,14 @@ class ScanAggregatorNode(Node):
             for param_name in self._EXPORT_E57_SCAN_PARAM_NAMES
         }
 
-        extra_string_fields = {"tplScanConfigJson": json.dumps(scan_config)}
+        extra_string_fields = {"vlpLidarScanConfigJson": json.dumps(scan_config)}
         if mount_params is not None:
-            extra_string_fields["tplMountCalibrationJson"] = json.dumps(mount_params)
+            extra_string_fields["vlpLidarMountCalibrationJson"] = json.dumps(mount_params)
         if self._vlp16_status_json:
-            extra_string_fields["tplVlp16StatusJson"] = self._vlp16_status_json
+            extra_string_fields["vlpLidarVlp16StatusJson"] = self._vlp16_status_json
 
         description_lines = [
-            "TPL (Terrestrial Panning Lidar) scan_aggregator output.",
+            "VLP_LIDAR scan_aggregator output.",
             description_note,
         ]
         if mount_params is None:

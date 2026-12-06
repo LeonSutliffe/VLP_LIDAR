@@ -12,12 +12,12 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
-# Runtime-generated on the Pi by tpl-net-info.timer -- not source, see
+# Runtime-generated on the Pi by vlp-net-info.timer -- not source, see
 # scripts/pi/write_net_info.sh
 web/tilt_axis_gui/net_info.json
 
 # Local-first scan output (see scan_aggregator's OUTPUT_DIR) -- lives here
-# so tpl-gui-http-full.service serves it for free, but it's scan data, not
+# so vlp-gui-http-full.service serves it for free, but it's scan data, not
 # source. Moved 2026-09-15 alongside index.html itself, off port 8080 --
 # see README.md's "Full GUI" service and HANDOFF.md for why.
 web/tilt_axis_gui_full/scans/

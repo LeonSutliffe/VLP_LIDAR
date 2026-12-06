@@ -597,7 +597,7 @@ class TiltAxisNode(Node):
                 # userspace can fix a truly wedged kernel-level USB
                 # device anyway, so further attempts are pure cost with
                 # no realistic benefit. Recovery is a `systemctl restart
-                # tpl-scanner.service` (fresh process, no leaked threads
+                # vlp-scanner.service` (fresh process, no leaked threads
                 # survive it) or a physical USB replug -- NOT a full Pi
                 # reboot, which this is specifically meant to make
                 # unnecessary.
@@ -610,7 +610,7 @@ class TiltAxisNode(Node):
                     "retrying further (each attempt leaks a thread+fd that "
                     "can never be reclaimed). Physically check/replug the "
                     "USB-serial adapter, then `sudo systemctl restart "
-                    "tpl-scanner.service` -- a full Pi reboot should not be "
+                    "vlp-scanner.service` -- a full Pi reboot should not be "
                     "necessary."
                 )
         except Exception as exc:  # noqa: BLE001 - report and keep the node alive
@@ -709,7 +709,7 @@ class TiltAxisNode(Node):
         Also powers off the Pi itself, not just this ROS2 stack -- the
         whole point of this button on a field unit with no monitor/
         keyboard normally attached is "safe to walk away from now", which
-        restarting the stack alone doesn't give (tpl-scanner.service would
+        restarting the stack alone doesn't give (vlp-scanner.service would
         just relaunch it). NOT a plain in-process timer/delay here, since
         this node is itself one of the things the SIGINT cascade above
         tears down; anything scheduled to run later on ITS OWN thread
@@ -721,7 +721,7 @@ class TiltAxisNode(Node):
         NOT a plain detached subprocess.Popen(..., start_new_session=True)
         -- that was this method's first version, and it looked correct
         (survived this node's own exit fine in isolation) but was a real,
-        confirmed bug: tpl-scanner.service has no KillMode= override, so
+        confirmed bug: vlp-scanner.service has no KillMode= override, so
         it defaults to KillMode=control-group -- the moment its tracked
         main process (`ros2 launch`, killed by the SIGINT above) exits,
         systemd tears down every remaining process in that service's
@@ -736,7 +736,7 @@ class TiltAxisNode(Node):
         timer survives the identical SIGINT untouched, since it's
         registered with the system's own PID 1 in its own transient
         unit/cgroup under system.slice, never a child of
-        tpl-scanner.service's cgroup at all. This is *why* the user-
+        vlp-scanner.service's cgroup at all. This is *why* the user-
         reported symptom ("ROS side closes, but the Pi itself doesn't
         actually turn off") happened on every single press, not
         intermittently -- the old approach couldn't have worked given
@@ -771,14 +771,14 @@ class TiltAxisNode(Node):
         # itself (a real, independent transient unit), not a detached
         # child process of this node -- a plain subprocess.Popen(...,
         # start_new_session=True) here does NOT survive
-        # tpl-scanner.service's KillMode=control-group cleanup once the
+        # vlp-scanner.service's KillMode=control-group cleanup once the
         # SIGINT'd launch process above exits (confirmed live: killed
         # within ~1s, every time, regardless of POWEROFF_DELAY_S).
         try:
             poweroff_result = subprocess.run(
                 [
                     "sudo", "systemd-run",
-                    "--unit=tpl-poweroff", "--collect",
+                    "--unit=vlp-poweroff", "--collect",
                     f"--on-active={POWEROFF_DELAY_S:.0f}",
                     "/sbin/shutdown", "-h", "now",
                 ],

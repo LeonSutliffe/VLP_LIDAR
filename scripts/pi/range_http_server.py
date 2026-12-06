@@ -5,7 +5,7 @@ Drop-in replacement for `python3 -m http.server <port>` -- stdlib's
 http.server always answers with the whole file from byte 0 and ignores
 any `Range` header, which breaks resumable/segmented downloads for
 anything large enough that a browser resumes or splits it. Found
-2026-09-20 from two real reports against `tpl-gui-http-full.service`
+2026-09-20 from two real reports against `vlp-gui-http-full.service`
 (port 8081, the server both GUIs' scan/zip downloads actually pull
 from via `scansOrigin()`): the simplified GUI's "Download All (zip)"
 failing outright for project bundles, and any single file over ~1GB
@@ -34,15 +34,15 @@ RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 # ---- "Update from GitHub" (full GUI, Config -> General) ----
 #
 # POST /api/update starts scripts/pi/update_from_github.sh in its own
-# transient systemd unit (tpl-update), so it survives the script stopping
-# tpl-scanner.service and restarting this very server. GET
+# transient systemd unit (vlp-update), so it survives the script stopping
+# vlp-scanner.service and restarting this very server. GET
 # /api/update/status reports its progress. Lives here rather than in a ROS
 # node because this server keeps running while the ROS stack is down for
 # the rebuild.
 REPO_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 UPDATE_SCRIPT = os.path.join(REPO_DIR, "scripts", "pi", "update_from_github.sh")
-UPDATE_UNIT = "tpl-update"
-UPDATE_STATE_DIR = os.environ.get("TPL_UPDATE_STATE_DIR", os.path.expanduser("~/.tpl_update"))
+UPDATE_UNIT = "vlp-update"
+UPDATE_STATE_DIR = os.environ.get("VLP_UPDATE_STATE_DIR", os.path.expanduser("~/.vlp_update"))
 UPDATE_STATUS = os.path.join(UPDATE_STATE_DIR, "status.json")
 UPDATE_LOG = os.path.join(UPDATE_STATE_DIR, "update.log")
 LOG_TAIL_LINES = 60
@@ -112,7 +112,7 @@ def start_update():
         "--unit=" + UPDATE_UNIT, "--collect",
         "--uid=" + user,
         "--setenv=HOME=" + os.path.expanduser("~"),
-        "--setenv=TPL_UPDATE_STATE_DIR=" + UPDATE_STATE_DIR,
+        "--setenv=VLP_UPDATE_STATE_DIR=" + UPDATE_STATE_DIR,
         "/bin/bash", UPDATE_SCRIPT,
     ], timeout=20)
     if code != 0:

@@ -1,4 +1,4 @@
-# TPL (Terrestrial Panning Lidar) — Handoff / How It Works
+# VLP_LIDAR — Handoff / How It Works
 
 Status snapshot as of 2026-08-07. Companion to the original design brief at
 `D:\Downloads\lidar_scanner_project_brief.md` (mechanical design, density
@@ -10,10 +10,8 @@ this session.
 
 ## What this system is
 
-**Project name: TPL — Terrestrial Panning Lidar** (named 2026-08-10; the
-`branding/` logo assets predate the name being settled, hence the mismatch
-if you're reading old commit history/notes that just say "the LiDAR
-scanner"). Both names refer to the same system throughout this doc.
+**Project name: VLP_LIDAR** (renamed 2026-12-06; older notes may just say
+"the LiDAR scanner").
 
 A tripod-mounted Velodyne VLP-16 on a stepper-driven tilt axis. The VLP-16
 spins internally in azimuth; the external tilt axis rotates that whole
@@ -1729,7 +1727,7 @@ WiFi hotspot (not yet built).
 
 **Repo now exists** (there was none before this): a git repo was
 initialized in this directory 2026-08-29 and pushed to a **private**
-GitHub repo, `https://github.com/LeonSutliffe/TPL_LIDAR` (owner:
+GitHub repo, `https://github.com/LeonSutliffe/VLP_LIDAR` (owner:
 LeonSutliffe). `.gitignore` excludes `ros2_ws/{build,install,log}`
 (colcon-regenerated), ESP-IDF build artifacts under `firmware/`, and
 critically `firmware/tilt_controller/components/micro_ros_espidf_component/`
@@ -1745,7 +1743,7 @@ directly, same pattern already used to reach WSL2 from this environment)
 once it's on the network, instead of needing a fundamentally different
 workflow per machine.
 
-**Hardware arrived and is now SSH-reachable, 2026-09-07** (`tpl@<pi-lan-ip>`).
+**Hardware arrived and is now SSH-reachable, 2026-09-07** (`vlp@<pi-lan-ip>`).
 What actually got flashed turned out to be **Debian GNU/Linux 13
 (trixie)**, aarch64, with a desktop session present (`~/.Xauthority`,
 populated `~/Desktop`) -- not the plan's Raspberry Pi OS Lite (Bookworm)
@@ -1874,17 +1872,17 @@ Full exact commands in README steps 6/8/9; summary here:
 
 - **USB automount**: udev rule installed and reload-confirmed
   (`udevadm control --reload-rules` succeeded). `uid=1000,gid=1000` in
-  the rule checked directly against the real user (`tpl`, uid/gid 1000
+  the rule checked directly against the real user (`vlp`, uid/gid 1000
   -- not assumed from the `pi`-user default the original plan cited).
   Not exercised with an actual stick plugged in (none available).
-- **WiFi hotspot**: `TPL-Hotspot` profile created and configured
+- **WiFi hotspot**: `VLP-Hotspot` profile created and configured
   (AP mode, shared IPv4, WPA2-PSK), autoconnect-priority set so home
-  WiFi (10) beats the hotspot (0), and both `tpl-wifi-hotspot`/
-  `tpl-wifi-home` override scripts created and made executable.
-  **Deliberately never activated** (`nmcli connection up TPL-Hotspot`)
+  WiFi (10) beats the hotspot (0), and both `vlp-wifi-hotspot`/
+  `vlp-wifi-home` override scripts created and made executable.
+  **Deliberately never activated** (`nmcli connection up VLP-Hotspot`)
   -- doing so switches `wlan0` immediately and would have cut the SSH
   session doing this work (same network). So: configured and plausible,
-  not field-proven -- the actual "join `TPL-Scanner` from a phone" flow
+  not field-proven -- the actual "join `VLP-Scanner` from a phone" flow
   still needs a real test, and the priority-based auto-fallback's
   actual out-of-range trigger was never exercised either (would need
   physically moving the Pi out of home WiFi range).
@@ -1895,7 +1893,7 @@ Full exact commands in README steps 6/8/9; summary here:
   implicitly via `micromamba run -n ros2 ...`, but a bare systemd
   `ExecStart` has no such wrapper, so the original unit would have
   failed outright with `ros2: command not found`. Fixed by sourcing both
-  in order. Also swapped `pi`/`/home/pi` for the real `tpl`/`/home/tpl`
+  in order. Also swapped `pi`/`/home/pi` for the real `vlp`/`/home/vlp`
   throughout both units. **Verified with an actual `sudo reboot`, real
   hardware attached the whole time**: both services came up `active` on
   their own, `eth0`'s static IP (from the networking fix above)
@@ -1912,7 +1910,7 @@ Full exact commands in README steps 6/8/9; summary here:
 **Real motor stall during first USB-storage test scan, root-caused to a
 missing settings migration -- then a second, deeper bug found and fixed
 underneath it.** With a real USB stick inserted and `output_dir` pointed
-at `/mnt/tpl_usb`, a first test scan's homing move stalled the motor
+at `/mnt/vlp_usb`, a first test scan's homing move stalled the motor
 outright (`tilt_axis_bridge: Motor stopped while moving and is now
 disabled -- likely stalled`), then the driver stopped responding to
 *any* command at all (`MKS command failed: function 0x31: expected 10
@@ -1929,7 +1927,7 @@ last real-hardware calibration session) onto the USB stick; installed
 on the Pi with two stale fields corrected first (`serial_port`:
 `/dev/ttyACM0` -> `/dev/ttyUSB0` for the FTDI bridge migration;
 `output_dir` and all three scan-preset copies of it: the old Windows
-path -> `/mnt/tpl_usb`). After a full physical power cycle (driver
+path -> `/mnt/vlp_usb`). After a full physical power cycle (driver
 wasn't responding to comms at all -- a settings fix alone couldn't have
 addressed that symptom) and reconnecting cleanly, a retry of the same
 test scan completed successfully: 3 stops, 220,095 points, real homing
@@ -1938,7 +1936,7 @@ and motion both working correctly with the corrected `home_direction`.
 **Second bug, found investigating why the just-fixed `output_dir` didn't
 actually appear in the completed scan's output path**: the scan wrote to
 the hardcoded default (`~/lidar_scans`) despite the settings file, live
-parameter, *and* a config reload all agreeing on `/mnt/tpl_usb`.
+parameter, *and* a config reload all agreeing on `/mnt/vlp_usb`.
 Root cause: `scan_aggregator/launch/aggregator.launch.py` passed a
 packaged `config/params.yaml` via `parameters=[params_path]` --  an
 explicit launch-time parameter override, which in ROS2 unconditionally
@@ -1961,7 +1959,7 @@ genuinely useful comments into `node.py` next to the relevant
 `declare_parameter` calls, then deleted the file, its `setup.py`
 `data_files` entry, and the now-stale `install/scan_aggregator/share/.../config`
 build artifact). Rebuilt and restarted on the Pi: `ros2 param get
-/scan_aggregator output_dir` now correctly returns `/mnt/tpl_usb` with
+/scan_aggregator output_dir` now correctly returns `/mnt/vlp_usb` with
 **zero live overrides**, straight from the settings file, exactly as the
 persistence design always intended. This bug would have affected the
 Windows/WSL2 path identically, for as long as that code existed --
@@ -2017,41 +2015,9 @@ this run), `rviz:=false` (skip the auto-launched live-preview rviz2 window
 
 ## Branding
 
-`branding/` holds a "TPL" wordmark logo (laser-scan lines feeding into a
-blocky, point-cloud-styled "TPL" mark) — `tpl_logo_color.svg`/
-`tpl_logo_mono.svg` sources, PNG exports at 128–2000px in `branding/export/`,
-and a generated `branding/tpl_logo.ico` (multi-res 16–256px, padded onto a
-square transparent canvas since the wordmark itself is wide/short — built
-via `branding/make_ico.py`, not hand-drawn). **TPL = Terrestrial Panning
-Lidar** — this is now the project's actual name (see "What this system
-is" above); the logo assets predate that being settled, but the initials
-happened to already match.
-
-Applied so far:
-- **GUI favicon**: `<link rel="icon">`/`apple-touch-icon` in
-  `web/tilt_axis_gui/index.html`'s `<head>`, referencing
-  `../../branding/export/tpl_logo_color_128.png`/`_256.png` by relative
-  path (not inlined as a data URI) — fine as long as `branding/` stays two
-  levels up from the GUI file, which is the existing repo layout.
-- **GUI header logo**: the mono SVG's markup is inlined directly into the
-  `<header>` (a `.brand-logo` class, not `<img src="...">`) specifically so
-  its `fill="currentColor"`/`stroke="currentColor"` picks up `--accent`
-  (the panel UI's single green accent color) via CSS — an `<img>`-referenced
-  SVG can't inherit page CSS this way, and the mono source's own hardcoded
-  `style="color:#0f172a"` would otherwise render near-invisible against the
-  header's near-black background. Replaced the old `header h1::before`
-  CSS-content diamond glyph, rather than stacking both.
-- **Desktop shortcut icon**: `D:\Desktop\Start LiDAR Scanner.lnk` (not
-  tracked in this repo — made by hand, no script created it) had its
-  `IconLocation` set to `branding/tpl_logo.ico` via `WScript.Shell` COM
-  (previously a generic `shell32.dll,137`). `scripts/set_shortcut_icon.ps1`
-  redoes this — re-run it if the shortcut ever gets recreated, since
-  nothing currently regenerates the `.lnk` itself.
-
-Not touched: `package.xml` maintainer/description fields (already
-package-specific and accurate, not generic placeholder text — no clear
-branding gap there), rviz2's own window icon (third-party app, not
-meaningfully brandable from a launch-file config).
+Removed 2026-12-06 when the project was renamed VLP_LIDAR: the old logo
+files, the icon script and the inline header logo in both GUIs are gone.
+The 3D-printable `VLP Protector.stl` moved to `hardware/`.
 
 ## Known gotchas / operational notes
 
@@ -2430,7 +2396,7 @@ itself, not just the ROS2 stack.** Direct consequence of the Pi 4 now
 being the sole deployment target (see "Raspberry Pi 4 deployment"
 above): on a field unit with no monitor/keyboard normally attached, just
 SIGINT-ing the launch tree (the button's prior behavior) isn't actually
-"safe to walk away from" — `tpl-scanner.service` would simply relaunch
+"safe to walk away from" — `vlp-scanner.service` would simply relaunch
 it (`Restart=on-failure`), and even if it didn't, the Pi itself would
 stay powered and drawing current in the field with nothing watching it.
 
@@ -2457,17 +2423,17 @@ under Chromium kiosk mode, so it gets the same are-you-sure gate rather
 than a bare one-tap poweroff.
 
 **Not yet verified against real hardware, and a real deployment
-prerequisite is unconfirmed**: `tilt_axis_bridge` runs as the `tpl` user
-under `tpl-scanner.service` (see step 9 in `README.md`) with no
+prerequisite is unconfirmed**: `tilt_axis_bridge` runs as the `vlp` user
+under `vlp-scanner.service` (see step 9 in `README.md`) with no
 controlling terminal, so `sudo shutdown -h now` will block forever on an
-interactive password prompt unless `tpl` has **passwordless sudo**
+interactive password prompt unless `vlp` has **passwordless sudo**
 scoped to the shutdown command specifically. Whether that sudoers rule
 already exists on the real Pi was not checked this pass (this session
 has no shell access to the deployed device) -- if it's missing, the
 button will still SIGINT the stack successfully (that part doesn't need
 sudo) but the Pi will just sit there indefinitely, never actually
 powering off, with no error surfaced anywhere the GUI can see. Needs a
-`visudo` entry (e.g. `tpl ALL=(ALL) NOPASSWD: /sbin/shutdown`) confirmed
+`visudo` entry (e.g. `vlp ALL=(ALL) NOPASSWD: /sbin/shutdown`) confirmed
 on the real unit, then a real end-to-end test (click the button, confirm
 the Pi actually loses power ~8s later) before this is trusted for field
 use. Added as an open item below.
@@ -2478,11 +2444,11 @@ reason.** User-reported symptom, from real use, on the actual field
 unit: "when pressing shutdown on either the pi or gui, all the ros side
 seems to close, but the pi itself doesnt actually turn off." First
 checked the suspected prerequisite from the entry above -- `sudo -n -l`
-showed `tpl` already has blanket `(ALL) NOPASSWD: ALL` on this rig
+showed `vlp` already has blanket `(ALL) NOPASSWD: ALL` on this rig
 (granted some other way, not this project's own doing), so that
 wasn't it. Root-caused properly rather than guessed at, with direct
 live evidence at each step, not just log-reading:
-`systemctl show tpl-scanner.service` confirmed `KillMode=control-group`
+`systemctl show vlp-scanner.service` confirmed `KillMode=control-group`
 (the default, never overridden by this project's own unit file) and
 `Restart=on-failure`/`RestartSec=5s`. Sent a raw `SIGINT` straight to
 the real `ros2 launch` process (bypassing the ROS service, to isolate
@@ -2492,8 +2458,8 @@ inactive for the full 8s window -- so `Restart=on-failure` wasn't
 actually re-triggering the stack (a real, if secondary, thing this
 entry's original reasoning got right for the wrong assumed reason).
 The actual mechanism: planted a real marker process directly inside
-`tpl-scanner.service`'s own cgroup
-(`echo $PID > /sys/fs/cgroup/system.slice/tpl-scanner.service/cgroup.procs`)
+`vlp-scanner.service`'s own cgroup
+(`echo $PID > /sys/fs/cgroup/system.slice/vlp-scanner.service/cgroup.procs`)
 and sent the same `SIGINT` to the main launch process -- the marker
 process was dead within 1 second, confirmed by direct polling, not
 inferred. `KillMode=control-group` means systemd kills *every*
@@ -2503,18 +2469,18 @@ and `subprocess.Popen(..., start_new_session=True)` (the original
 implementation) does a `setsid()`, detaching from the controlling
 terminal/process group, but that is **not** the same thing as cgroup
 membership: the spawned `sleep 8 && sudo shutdown -h now` process
-stayed a member of `tpl-scanner.service`'s cgroup the whole time, and
+stayed a member of `vlp-scanner.service`'s cgroup the whole time, and
 died within ~1 second of the SIGINT above -- roughly 7 seconds before
 it would ever have reached the actual `sudo shutdown` call, on every
 single press, unconditionally. This fully explains the reported
 symptom without any flakiness or timing luck involved.
 
 Fixed by scheduling the poweroff through systemd itself instead of a
-detached child process of this node: `sudo systemd-run --unit=tpl-
+detached child process of this node: `sudo systemd-run --unit=vlp-
 poweroff --collect --on-active=<POWEROFF_DELAY_S> /sbin/shutdown -h
 now`. A `systemd-run`-created timer/service is registered directly
 with the system's own PID 1 in its own transient unit under
-`system.slice` -- never a child of `tpl-scanner.service`'s cgroup at
+`system.slice` -- never a child of `vlp-scanner.service`'s cgroup at
 all, so its lifecycle is completely independent of that service's own
 stop/restart behavior. `--collect` auto-removes the transient unit's
 metadata once it fires, so repeated button presses (e.g. testing)
@@ -2538,7 +2504,7 @@ same kill that reliably destroyed the old approach. Deployed the fix
 to the real Pi (scp'd the file -- not committed to git yet, matches
 this session's other deployments -- rebuilt with `colcon build
 --packages-select tilt_axis_bridge`, restarted via `sudo systemctl
-restart tpl-scanner.service`, confirmed a single clean process tree
+restart vlp-scanner.service`, confirmed a single clean process tree
 afterward). **The actual end-to-end poweroff itself (click the real
 button, confirm the Pi genuinely loses power ~8s later) was
 deliberately not triggered this pass** -- doing so ends the SSH
@@ -2566,7 +2532,7 @@ doing nothing now." Two distinct real bugs, found in sequence, not one:
    serial read into the MKS driver with no/long timeout, given `_tick`
    and every service handler share that one thread), not a bug in the
    new UI code, which dispatched and rendered the failure exactly as
-   written. Recovered with `sudo systemctl restart tpl-scanner.service`
+   written. Recovered with `sudo systemctl restart vlp-scanner.service`
    (~30s clean stop, all 7 processes came back up fine, motor status
    read `idle` afterward). The exact trigger was never isolated --
    flagged here rather than left silently unmentioned, in case it
@@ -2637,7 +2603,7 @@ doing nothing now." Two distinct real bugs, found in sequence, not one:
    **Verified live, definitively, not just by re-reading the code**:
    moved the axis to 3.5 rad (~200.5deg, confirmed via joint_state),
    deployed the fix (scp'd, `colcon build --packages-select
-   tilt_axis_bridge`, `systemctl restart tpl-scanner.service`), then
+   tilt_axis_bridge`, `systemctl restart vlp-scanner.service`), then
    re-homed while holding a live rosbridge subscription open through
    the whole run (issuing `call_service` and `subscribe` on the same
    WebSocket connection, so there's no gap between commanding home and
@@ -2659,7 +2625,7 @@ git object database, not a code bug.** Surfaced as "both the GUI and
 onscreen menu only render a white screen" right after deploying the
 live-coverage-feedback commit -- a real regression report, taken
 seriously as one, not assumed to be a caching hiccup. First checks
-ruled out the obvious: `tpl-gui-http.service`/`tpl-scanner.service`
+ruled out the obvious: `vlp-gui-http.service`/`vlp-scanner.service`
 both active, but `curl`-ing either page returned `HTTP 200` with **0
 bytes** -- `ls -la` on the actual files on disk confirmed it, both
 `index.html` and `status.html` genuinely empty. Root cause found via
@@ -2672,10 +2638,10 @@ objects total (roughly matching that commit's real object count:
 at the `git fetch` inside that `git pull` having been interrupted or
 truncated mid-transfer -- very plausibly related to the same
 connectivity flakiness this Pi had shown earlier the same session
-(went fully unreachable for a stretch, `tpl-lidar` mDNS still not
+(went fully unreachable for a stretch, `vlp-lidar` mDNS still not
 resolving even after it came back, IP-only SSH needed) rather than
 anything about the commit's own content. **`node.py` was also one of
-the zeroed files, but `tpl-scanner.service` kept running completely
+the zeroed files, but `vlp-scanner.service` kept running completely
 unaffected** -- colcon's non-symlink install copies source into
 `install/` at build time rather than reading it live, so the already-
 built copy there was untouched; only the source tree and the two
@@ -2909,7 +2875,7 @@ the wrong port.** `status.html`'s Network line (`pollNetInfo`) read
 `SSID · wlan0 IP · :9090` -- 9090 is rosbridge's own internal websocket
 port, not something anyone types into a browser. The whole point of
 that line is "how do I reach this device from a phone/tablet," which is
-`tpl-gui-http.service`'s `python3 -m http.server 8080` (see README.md),
+`vlp-gui-http.service`'s `python3 -m http.server 8080` (see README.md),
 the same port this very page was just loaded from. Changed the
 hardcoded suffix to `:8080`. Deployed and confirmed live in a real
 browser against the Pi's own `net_info.json`: the Network line now
@@ -2974,7 +2940,7 @@ mid-build, network/power, same as the earlier mid-session outage --
 unrelated to this change; Pi-side deployment and a real live-rosbridge
 test are the pending step once it's back). Inline JS syntax-checked
 (`node --check` against the extracted `<script>` block). Served locally
-(`python3 -m http.server`, same mechanism `tpl-gui-http.service` uses)
+(`python3 -m http.server`, same mechanism `vlp-gui-http.service` uses)
 and driven in a real browser: a synthetic point cloud built in the exact
 wire shape `_make_preview_cloud` produces (a floor + a wall, 5,000
 points, varying intensity, base64-encoded the same way rosbridge would)
@@ -3213,8 +3179,8 @@ of the simplified GUI itself is a separate, later step).
 
 **What moved**: `index.html` (`git mv`'d, history preserved) from
 `web/tilt_axis_gui/` to a new `web/tilt_axis_gui_full/` directory,
-served by a new `tpl-gui-http-full.service` (`python3 -m http.server
-8081`) alongside the existing `tpl-gui-http.service` (still port 8080,
+served by a new `vlp-gui-http-full.service` (`python3 -m http.server
+8081`) alongside the existing `vlp-gui-http.service` (still port 8080,
 untouched). `scan_aggregator`'s `OUTPUT_DIR` moved with it (to
 `web/tilt_axis_gui_full/scans/`) -- required, not optional, since
 `index.html`'s scan-download links are plain relative `scans/<name>`
@@ -3229,11 +3195,11 @@ starting rather than assumed: `status.html` (the onboard kiosk's own
 display) stays on port 8080, exactly as today -- the "simplified GUI"
 lands there once built, but until then 8080 still just serves the kiosk
 as it always has, `labwc_autostart` untouched. `net_info.json` (written
-by `tpl-net-info.timer`/`write_net_info.sh`) also stays put, read only
+by `vlp-net-info.timer`/`write_net_info.sh`) also stays put, read only
 by `status.html`.
 
 **Everything now assuming port 8081 for the full GUI**, updated
-together rather than piecemeal: `README.md` (new `tpl-gui-http-full.
+together rather than piecemeal: `README.md` (new `vlp-gui-http-full.
 service` unit block, the `systemctl enable --now` line, the manual
 `python3 -m http.server` testing snippet, the "Where scans live"
 passage, the project-structure table/diagram, the local-dev "open in a
@@ -3304,7 +3270,7 @@ keep), its own copies of every function it needed from the full GUI
 drop what only the omitted fields/tabs needed.
 
 **Verified so far**: inline JS syntax-checked; loaded in a real browser
-(served locally the same way `tpl-gui-http.service` serves it) --
+(served locally the same way `vlp-gui-http.service` serves it) --
 correct layout, mode toggle correctly swaps the Step-and-stare/
 Continuous sweep fieldsets, no console errors, no leftover URL field
 after the follow-up request to remove it. **Not yet done**: a real
@@ -3323,7 +3289,7 @@ genuinely has no corresponding fields:
   the same logic as the full GUI (project grouping, per-scan Download/
   Export to USB/Delete, per-project Download All as zip, a live progress
   bar during USB export). Same reliance on being served from
-  `tpl-gui-http.service`'s own folder for plain relative `scans/<name>`
+  `vlp-gui-http.service`'s own folder for plain relative `scans/<name>`
   download links to work with no separate download server.
 
 - **Settings (Save Settings As/Load Settings) and Config preset both
@@ -3517,7 +3483,7 @@ just patched in place:
 **Deployed and confirmed live 2026-09-15**: pulled/rebuilt on the Pi
 (`git pull` fast-forward, byte-identical md5sums, clean `git fsck
 --full`, `colcon build --packages-select scan_aggregator`), restarted
-`tpl-scanner.service` -- `scan_aggregator` came back up alongside
+`vlp-scanner.service` -- `scan_aggregator` came back up alongside
 `tilt_axis_bridge`/`robot_state_publisher`, which it wasn't since the
 OOM kill. Ran a real sweep scan end-to-end over SSH (60s configured
 duration, real motion, 1,101 point clouds captured) to directly test the
@@ -3537,9 +3503,9 @@ download a completed scan in the simplified gui, i get a 'file wasn't
 available on site' error"): the simplified GUI's Scans tab was a mostly-
 direct copy of the full GUI's own, INCLUDING its download links'
 assumption that `OUTPUT_DIR` lives inside the page's own served folder --
-true for the full GUI (`web/tilt_axis_gui_full`, `tpl-gui-http-full.
+true for the full GUI (`web/tilt_axis_gui_full`, `vlp-gui-http-full.
 service`, port 8081) but not for this page (`web/tilt_axis_gui`,
-`tpl-gui-http.service`, port 8080 -- see the port-split entry above),
+`vlp-gui-http.service`, port 8080 -- see the port-split entry above),
 which has no `scans/` subfolder under its own document root at all. A
 bare relative `scans/<name>` link from this page 404s every time,
 exactly matching the report. Missed during the original Scans-tab port
@@ -3619,7 +3585,7 @@ byte-identical across all 7 cases. The `"saving (NN%"` status-text regex
 was checked against real example strings on both GUIs' own copies.
 
 **Deployed 2026-09-16** (`git pull` fast-forward, clean `git fsck
---full`, `colcon build --packages-select scan_aggregator`, `tpl-scanner.
+--full`, `colcon build --packages-select scan_aggregator`, `vlp-scanner.
 service` restarted -- all three processes came back up). Ran a real
 sweep scan end-to-end to confirm the wiring through the actual
 background thread/status topic, not just the synthetic write_e57 test
@@ -3748,11 +3714,11 @@ From the original brief, still open:
   needs to plan or enforce.
 
 Still to be done:
-- ~~Confirm the `tpl` user has passwordless sudo for `shutdown` on the
+- ~~Confirm the `vlp` user has passwordless sudo for `shutdown` on the
   real Pi, then verify the new "Shutdown Everything also powers off the
   Pi" behavior end-to-end against real hardware.~~ Done 2026-09-11: sudo
-  was never actually the blocker (`tpl` has blanket `NOPASSWD: ALL`) --
-  a real, deeper bug was found instead (`tpl-scanner.service`'s
+  was never actually the blocker (`vlp` has blanket `NOPASSWD: ALL`) --
+  a real, deeper bug was found instead (`vlp-scanner.service`'s
   `KillMode=control-group` killing the poweroff timer within ~1s of
   every SIGINT teardown, unconditionally), fixed by scheduling via
   `sudo systemd-run` instead, and confirmed end-to-end for real with the
@@ -3813,12 +3779,12 @@ Still to be done:
   `autoconnect-priority` difference between them (home WiFi higher) lets
   NetworkManager auto-switch on its own (home WiFi when in range,
   hotspot fallback when not), plus two one-line manual-override scripts
-  (`tpl-wifi-home`/`tpl-wifi-hotspot`) for forcing either on demand. See
+  (`vlp-wifi-home`/`vlp-wifi-hotspot`) for forcing either on demand. See
   "Switching between home WiFi and the hotspot" in `README.md`. **Further
   extended same day**: documented full kiosk-mode auto-boot for the case
   where the Pi has its own attached screen (Desktop Autologin via
   `raspi-config`, screen-blanking disabled via Wayfire's `dpms_timeout`,
-  and a small wrapper script that waits for `tpl-gui-http.service` to
+  and a small wrapper script that waits for `vlp-gui-http.service` to
   actually be serving before launching Chromium in `--kiosk` mode against
   `localhost:8080` -- avoids a race between the desktop session starting
   and that systemd service finishing startup independently). This
@@ -3922,7 +3888,7 @@ Still to be done:
   motor state, VLP-16 reachability, and scan state, via the exact same
   plain-rosbridge-WebSocket-subscription pattern as the main GUI.
   Network info comes from a tiny separate `net_info.json`
-  (`scripts/pi/write_net_info.sh` + `tpl-net-info.timer`, since a
+  (`scripts/pi/write_net_info.sh` + `vlp-net-info.timer`, since a
   browser page can't query network interfaces itself). Autostart is
   `scripts/pi/labwc_autostart`, installed as `~/.config/labwc/autostart`
   -- confirmed this Pi's actual desktop uses `lightdm` autologin +
@@ -3963,7 +3929,7 @@ Still to be done:
   interrupted write still left a corrupted lost-cluster chain.
 
   **Not lost, though**: exFAT's own recovery had already swept the
-  orphaned clusters into `/mnt/tpl_usb/FOUND.000/FILE0000.CHK`.
+  orphaned clusters into `/mnt/vlp_usb/FOUND.000/FILE0000.CHK`.
   Confirmed it was genuinely the missing scan by reading its first few
   hundred bytes directly -- a real, well-formed PCD v0.7 header
   (`FIELDS x y z intensity`, binary data). Its header claimed
@@ -4349,8 +4315,8 @@ downstream consumer of the raw `.pcd` output.
   assumption with another). All three land in the E57 as new
   `extra_string_fields` -- `write_e57` gained that parameter, rendering
   arbitrary `{element_name: text}` pairs as sibling String elements next
-  to `<description>` (`tplScanConfigJson`/`tplMountCalibrationJson`/
-  `tplVlp16StatusJson`), so a future tool could parse them directly
+  to `<description>` (`vlpLidarScanConfigJson`/`vlpLidarMountCalibrationJson`/
+  `vlpLidarVlp16StatusJson`), so a future tool could parse them directly
   rather than needing to scrape free text.
 
   **A real, honestly-stated limitation, not glossed over**: all of this
@@ -4526,7 +4492,7 @@ downstream consumer of the raw `.pcd` output.
   produced `scan_<timestamp>.e57` directly (never a `.pcd` at any
   point), pulled it back and confirmed with `pye57` it's a valid,
   well-formed file with `ring`/`time` present and real
-  `tplScanConfigJson`/`tplMountCalibrationJson`/`tplVlp16StatusJson`
+  `vlpLidarScanConfigJson`/`vlpLidarMountCalibrationJson`/`vlpLidarVlp16StatusJson`
   metadata, correctly labeled "Native scan_aggregator output" in its
   description (distinguishing it from the legacy-conversion path's
   own wording). Tested the rename fix directly: renamed a real output
@@ -4749,7 +4715,7 @@ downstream consumer of the raw `.pcd` output.
   discovered back at the studio.~~ **Built and confirmed live 2026-09-11,
   both modes, both real gap detection and a full real scan.** The Pi
   went unreachable partway through the original build (`192.168.0.115`:
-  destination host unreachable, `tpl-lidar` mDNS also failed to resolve
+  destination host unreachable, `vlp-lidar` mDNS also failed to resolve
   -- the device itself, not a networking issue on this side) --
   deliberately left uncommitted until it came back online and could
   actually be verified, rather than let "committed" stop meaning
@@ -4893,7 +4859,7 @@ downstream consumer of the raw `.pcd` output.
   **Also found while verifying this**: `scan_aggregator` had been
   killed by the kernel's OOM-killer (`dmesg` confirmed it directly --
   ~2.5GB RSS at the time, `exit code -9`) between the previous
-  real-hardware test and this one, with `tpl-scanner.service` staying
+  real-hardware test and this one, with `vlp-scanner.service` staying
   "active" the whole time since systemd only tracks the launch parent,
   not each spawned node -- `ros2 node list` was the thing that actually
   caught it (a plain `ros2 param set` against it failed with "Node not
@@ -4904,7 +4870,7 @@ downstream consumer of the raw `.pcd` output.
   each one's `_merged_points`/coverage arrays adding up -- rather than
   a concern for normal single-session field use, but worth keeping in
   mind if a future long-running deployment ever sees the same thing:
-  `tpl-scanner.service` staying "active" is not proof every node inside
+  `vlp-scanner.service` staying "active" is not proof every node inside
   it is still alive, `ros2 node list` is the real check. Recovered with
   a plain service restart. Separately, the very first kiosk reconnect
   after that restart didn't recover on its own even though rosbridge
@@ -5170,7 +5136,7 @@ place; see git history if it's ever reconsidered)
   state D, uninterruptible sleep, blocked in what's almost certainly a
   serial/MKS read with no timeout -- same signature as the earlier
   wedge already documented in "Known gotchas" above). Both times
-  recovered via `systemctl restart tpl-scanner.service`; both times
+  recovered via `systemctl restart vlp-scanner.service`; both times
   confirmed unrelated to this feature specifically, since the wedge is
   entirely inside `tilt_axis_bridge`'s own driver code, which this
   feature's changes never touch (they're all in `scan_aggregator`).
@@ -5198,8 +5164,8 @@ re-verify), not just a box left unchecked.
 
 - [x] **Pi poweroff on "Shutdown Everything" -- real bug found, root-
   caused, fixed, and now confirmed end-to-end for real, all 2026-09-11.**
-  Sudo was never the problem (`tpl` already has blanket `NOPASSWD:
-  ALL`) -- the real cause was `tpl-scanner.service`'s default
+  Sudo was never the problem (`vlp` already has blanket `NOPASSWD:
+  ALL`) -- the real cause was `vlp-scanner.service`'s default
   `KillMode=control-group` killing the old detached-subprocess poweroff
   timer within ~1s of the SIGINT teardown, confirmed live with a
   planted cgroup marker process, every single time, unconditionally
@@ -5215,7 +5181,7 @@ re-verify), not just a box left unchecked.
   device over the network afterward rather than trusting the CLI
   hanging as a proxy for anything: SSH remained reachable for a while
   after the scheduled 8s delay had already elapsed (sshd isn't part of
-  `tpl-scanner.service`'s cgroup, so it's correctly unaffected by the
+  `vlp-scanner.service`'s cgroup, so it's correctly unaffected by the
   SIGINT/kill mechanics above -- this was never expected to cut SSH
   instantly), then moved through connection-refused (sshd itself
   stopping, as part of the real shutdown sequence progressing) to a
@@ -5283,7 +5249,7 @@ re-verify), not just a box left unchecked.
   Deployed today's `scan_aggregator` changes to the real Pi (synced the
   modified source files -- they aren't tracked by git yet -- rebuilt
   with `colcon build --packages-select scan_aggregator`, restarted via
-  `sudo systemctl restart tpl-scanner.service`, confirmed a single
+  `sudo systemctl restart vlp-scanner.service`, confirmed a single
   clean process tree afterward, no orphans). Published a real
   `~/export_e57_request` for an existing real scan (`test1.pcd`,
   14,983,609 points, saved 2026-09-07) directly over the topic (not yet
@@ -5318,10 +5284,10 @@ re-verify), not just a box left unchecked.
 - [x] **E57 export's real per-scan metadata -- confirmed 2026-09-11,
   with real data.** The same `test1.pcd` export above shows genuinely
   live values pulled from the real rig, not placeholders:
-  `tplScanConfigJson` (`step_deg: 0.65`, `sweep_duration_s: 180.0`, real
-  invert flags), `tplMountCalibrationJson` (`mount_roll_deg: 88.99`,
+  `vlpLidarScanConfigJson` (`step_deg: 0.65`, `sweep_duration_s: 180.0`, real
+  invert flags), `vlpLidarMountCalibrationJson` (`mount_roll_deg: 88.99`,
   `mount_pitch_deg: 135.59`, fetched live from `vlp16_config` via the
-  async `GetParameters` call), and `tplVlp16StatusJson` (`"rpm": 601`,
+  async `GetParameters` call), and `vlpLidarVlp16StatusJson` (`"rpm": 601`,
   `"state": "On"` for both motor and laser, GPS PPS absent) -- matches
   what a direct `ros2 topic echo /vlp16_config/status` showed
   independently at the same time. `_on_export_e57_mount_params_received`
@@ -5334,7 +5300,7 @@ re-verify), not just a box left unchecked.
   this checklist item has genuinely been satisfied twice over, against
   two different real designs. Deployed to the real Pi (rebuilt
   `scan_aggregator`, restarted via `sudo systemctl restart
-  tpl-scanner.service`, confirmed a single clean process tree). Set
+  vlp-scanner.service`, confirmed a single clean process tree). Set
   `project_name="Test Project"` and ran two real short scans directly
   against the service: produced `Test_Project_20260911_123547.pcd` and,
   a second real scan later, `Test_Project_20260911_123615.pcd` --
@@ -5359,10 +5325,10 @@ re-verify), not just a box left unchecked.
   all four services it can dispatch to, real motion + real output each
   time.** Deployed via `colcon build --packages-select scan_aggregator
   tilt_axis_bridge` (no source changed for either package in this commit,
-  ran anyway as routine practice) + `systemctl restart tpl-scanner.service
-  tpl-gui-http.service`; all 7 launch processes came up clean. Real UI
+  ran anyway as routine practice) + `systemctl restart vlp-scanner.service
+  vlp-gui-http.service`; all 7 launch processes came up clean. Real UI
   click-through wasn't possible from this environment's own browser
-  sandbox -- it can reach the Pi's `tpl-gui-http.service` over plain HTTP
+  sandbox -- it can reach the Pi's `vlp-gui-http.service` over plain HTTP
   (loaded `index.html` for real, rosbridge URL auto-filled to the Pi's own
   address) but its outbound network blocks the actual WebSocket upgrade
   to rosbridge on 9090 (code 1006 on every attempt; a raw HTTP/1.1
@@ -5462,10 +5428,10 @@ re-verify), not just a box left unchecked.
 **Found (2026-09-20), from a real user report ("when trying to download
 the zip file, with the simplified gui, it fails. and when downloading
 files larger than about 1gb, it hangs, and the download just says
-'resuming'"): root cause is `tpl-gui-http-full.service` itself, not
+'resuming'"): root cause is `vlp-gui-http-full.service` itself, not
 either GUI's own JS.** Both download paths (per-scan Download and
 "Download All (zip)" on both GUIs, see the 2026-09-16 entry above) end
-up fetching from `tpl-gui-http-full.service`'s plain
+up fetching from `vlp-gui-http-full.service`'s plain
 `python3 -m http.server 8081` via `scansOrigin()`. Stdlib's
 `http.server` never implemented `Range`/partial-content support -- it
 always answers any GET with a fresh `200` and the whole file starting
@@ -5491,14 +5457,14 @@ serving of each GUI's own HTML/JS/CSS is byte-identical to before.
 Verified locally against a synthetic >1MB file (mid-file range,
 suffix range, out-of-range 416, and a no-`Range` request still getting
 the whole file with `Accept-Ranges: bytes` set) -- all matched
-expectations. `README.md`'s `tpl-gui-http.service` (8080) and
-`tpl-gui-http-full.service` (8081) unit definitions and the manual
+expectations. `README.md`'s `vlp-gui-http.service` (8080) and
+`vlp-gui-http-full.service` (8081) unit definitions and the manual
 "serve the GUI" command both updated to invoke it instead.
 
 **Deployed and confirmed live 2026-09-20**, once the Pi came back
 online (it had been unreachable -- SSH timeout, 100% ping loss -- for
 reasons unrelated to this bug). Both units' `ExecStart` edited in place
-on the Pi (`/etc/systemd/system/tpl-gui-http{,-full}.service`, matching
+on the Pi (`/etc/systemd/system/vlp-gui-http{,-full}.service`, matching
 the `README.md` change), `daemon-reload` + `restart` on both, came up
 `active` immediately. Verified against two real files the user placed
 for this purpose in `web/tilt_axis_gui_full/scans/`: a 1,765,787,648-
@@ -5522,7 +5488,7 @@ behavior that was actually broken -- honoring Range requests on these
 exact two real, over-threshold files -- is now proven correct against
 real hardware, which is what the bug actually was.
 
-**Changed (2026-09-20), per explicit request: scans now save as binary PCD, not E57**, because the E57 writer (Python, per-packet encoding) made saves take minutes (see the e57_writer perf to-do). `pcd_writer.write_pcd` writes a text header plus raw float32 rows (x, y, z, intensity, ring, time) in ~8MB chunks with real progress and fsync -- bounded by SD write speed. Round-trip verified locally against `read_pcd_points` (bit-exact). The Scans list, project-bundle matching and both GUIs' project-name regex accept `.pcd` alongside `.e57`; legacy `.e57` files still list/download. Trade-off: E57 metadata (mount calibration provenance, station name) is no longer embedded in new scans. Deployed to the Pi (`colcon build --packages-select scan_aggregator`, `tpl-scanner.service` restarted, active) but **not yet verified with a real scan** -- save time and file size still to be measured. Project bundling deliberately left as-is for now (per request).
+**Changed (2026-09-20), per explicit request: scans now save as binary PCD, not E57**, because the E57 writer (Python, per-packet encoding) made saves take minutes (see the e57_writer perf to-do). `pcd_writer.write_pcd` writes a text header plus raw float32 rows (x, y, z, intensity, ring, time) in ~8MB chunks with real progress and fsync -- bounded by SD write speed. Round-trip verified locally against `read_pcd_points` (bit-exact). The Scans list, project-bundle matching and both GUIs' project-name regex accept `.pcd` alongside `.e57`; legacy `.e57` files still list/download. Trade-off: E57 metadata (mount calibration provenance, station name) is no longer embedded in new scans. Deployed to the Pi (`colcon build --packages-select scan_aggregator`, `vlp-scanner.service` restarted, active) but **not yet verified with a real scan** -- save time and file size still to be measured. Project bundling deliberately left as-is for now (per request).
 
 **Changed (2026-09-20), per explicit request: saved PCDs now hold x, y, z, intensity only** (ring and time dropped, 24 -> 16 bytes/point, ~33% smaller; no point density lost). Confirmed after the PCD switch above that file size had not changed vs E57 (both stored the same six float32 fields), only save time (500MB in <10s vs ~4 min). `write_pcd` slices columns per chunk so no extra full-array copy is made. Local round-trip verified; deployed to the Pi.
 
@@ -5533,10 +5499,10 @@ real hardware, which is what the bug actually was.
 
 Also enabled persistent journald (`Storage=persistent` in `/etc/systemd/journald.conf`, was volatile/default) on the real Pi -- it had just been rebooted with no prior boot in the journal at all, so there was no way to confirm what the freeze actually looked like at the kernel level. Purely forensic, for next time.
 
-**Deployed to the Pi** (`colcon build --packages-select tilt_axis_bridge`, `tpl-scanner.service` restarted, active) but **not deliberately reproduced against a real stall or a real multi-sweep freeze** -- doing either on purpose risks the exact hardware-damaging/freeze outcome this is meant to prevent. Confidence is from code reading (the leak mechanism and the stall-doesn't-clear-sweep_enable bug are both directly confirmed in source, not inferred) rather than a live repro. Worth specifically watching next time: whether a real stall now logs "Ignoring sweep_enable=true: axis hasn't been homed..." instead of actually moving, and whether several real sweep scans in a row no longer freeze the Pi (and if a wedge does recur, `journalctl` now actually has something to show for it).
+**Deployed to the Pi** (`colcon build --packages-select tilt_axis_bridge`, `vlp-scanner.service` restarted, active) but **not deliberately reproduced against a real stall or a real multi-sweep freeze** -- doing either on purpose risks the exact hardware-damaging/freeze outcome this is meant to prevent. Confidence is from code reading (the leak mechanism and the stall-doesn't-clear-sweep_enable bug are both directly confirmed in source, not inferred) rather than a live repro. Worth specifically watching next time: whether a real stall now logs "Ignoring sweep_enable=true: axis hasn't been homed..." instead of actually moving, and whether several real sweep scans in a row no longer freeze the Pi (and if a wedge does recur, `journalctl` now actually has something to show for it).
 
 **Update to the entry above, same day: the reconnect loop leaked too, and this was caught live against a real recurrence, not just reasoned from source.** A second real report ("after running for a while, and trying to download a 2gb zip, the device has largely hung and now shows the motor as disconnected") turned out to still be reproducing on the Pi while this was being investigated -- `tilt_axis_bridge`'s process had **130 threads** (every other node: 10-21) after ~15 minutes, system load average over 100 (a Pi 4 is fully saturated well below that), and `dmesg` (persistent journald, enabled in the entry above, actually caught this one) showed the real mechanism directly: multiple `tilt_axis_bridge` kernel threads blocked over 120s in `usb_serial_generic_wait_until_sent`/`tty_wait_until_sent`, serialized on the same kernel-internal tty mutex -- i.e. the earlier fix's "abandon the stuck thread, open a new MksDriver on the same port" doesn't release anything in the kernel; every subsequent reconnect attempt's own `open()`/`set_enable()` queues up behind the exact same lock the first stuck call still holds, so the leak continued at `_try_connect_driver`'s own pace (one more abandoned thread every `RECONNECT_INTERVAL_S` = 5s, instead of the ~2s tick-loop pace fixed earlier) for as long as the underlying wedge persisted -- unbounded either way, just slower. Added `MAX_CONSECUTIVE_RECONNECT_TIMEOUTS` (3): `_try_connect_driver` now gives up automatic retrying after 3 consecutive `MksWatchdogTimeout`s and says so loudly (`_reconnect_abandoned`), rather than queuing more waiters on a lock nothing in userspace can force open. A deliberate `serial_port`/`serial_baud` change re-arms it.
 
-**Confirmed live, immediately, against the actual still-ongoing wedge** (real, not staged): `sudo systemctl restart tpl-scanner.service` took 32s (vs. ~5-20s normal) but came back clean -- the fresh process's very first connection attempt succeeded immediately ("Connected to MKS driver..." within 2s of starting, zero watchdog timeouts), thread count back to 18 (normal), system load already falling (100+ -> 64 within a minute) and `ros2 topic echo .../status` reporting `idle`. Killing the stuck process via systemd did release the kernel-level contention (the blocking calls are `schedule_timeout_interruptible`, which a termination signal can wake) -- a service restart is a real, working recovery path for this, confirmed on the real failure, not just reasoned about. **Not yet confirmed**: whether `MAX_CONSECUTIVE_RECONNECT_TIMEOUTS` itself (giving up after 3 rather than retrying forever) alone would have been enough to avoid the hang if the earlier tick-loop fix hadn't also been in place, since both landed together -- and whether this wedge is specifically triggered by sustained heavy Pi activity (the 2GB zip was being built/served around the same time) given this project's own prior documented concern about the FTDI/RS485 adapter sharing an internal USB2 hub -- plausible (the hub itself is real, confirmed in dmesg: `usb 1-1: Product: USB2.0 Hub` with the FTDI adapter at `1-1.4`) but not confirmed; a pure network download shouldn't contend with that hub directly (Pi 4's Ethernet/WiFi aren't on it), so sustained SD-card I/O from building+serving a multi-GB file at the same time the motor stack is polling at 10Hz is a more likely shared resource than the hub itself, but this is reasoned, not measured.
+**Confirmed live, immediately, against the actual still-ongoing wedge** (real, not staged): `sudo systemctl restart vlp-scanner.service` took 32s (vs. ~5-20s normal) but came back clean -- the fresh process's very first connection attempt succeeded immediately ("Connected to MKS driver..." within 2s of starting, zero watchdog timeouts), thread count back to 18 (normal), system load already falling (100+ -> 64 within a minute) and `ros2 topic echo .../status` reporting `idle`. Killing the stuck process via systemd did release the kernel-level contention (the blocking calls are `schedule_timeout_interruptible`, which a termination signal can wake) -- a service restart is a real, working recovery path for this, confirmed on the real failure, not just reasoned about. **Not yet confirmed**: whether `MAX_CONSECUTIVE_RECONNECT_TIMEOUTS` itself (giving up after 3 rather than retrying forever) alone would have been enough to avoid the hang if the earlier tick-loop fix hadn't also been in place, since both landed together -- and whether this wedge is specifically triggered by sustained heavy Pi activity (the 2GB zip was being built/served around the same time) given this project's own prior documented concern about the FTDI/RS485 adapter sharing an internal USB2 hub -- plausible (the hub itself is real, confirmed in dmesg: `usb 1-1: Product: USB2.0 Hub` with the FTDI adapter at `1-1.4`) but not confirmed; a pure network download shouldn't contend with that hub directly (Pi 4's Ethernet/WiFi aren't on it), so sustained SD-card I/O from building+serving a multi-GB file at the same time the motor stack is polling at 10Hz is a more likely shared resource than the hub itself, but this is reasoned, not measured.
 
 Separately: **"zipping the project does not seem to lower the file size" is expected, not a bug.** `_bundle_project_in_background` deliberately uses `ZIP_STORED` (no compression) -- see its own comment -- because PCD/E57 binary float data doesn't meaningfully compress, and the real numbers now confirm it: `anglican_bundle.zip` (1,765,787,802 bytes) vs. its one source `.e57` (1,765,787,648 bytes), and `home_bundle.zip` (2,391,702,806 bytes) vs. the sum of its six source `.pcd` files (2,391,701,964 bytes) -- both match to within a few hundred bytes of pure zip-format overhead. Switching to `ZIP_DEFLATED` would cost real CPU time on the Pi for a saving in the low single digits at best against data like this; not changed without being asked.

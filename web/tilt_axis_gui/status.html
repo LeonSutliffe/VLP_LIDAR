@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TPL Status</title>
+<title>VLP_LIDAR Status</title>
 <style>
   /* Palette matches index.html's "Hardened Control Room" theme exactly --
      see index.html's :root for the source of truth if these ever diverge. */
@@ -151,7 +151,7 @@
 <body>
   <header>
     <span class="dot" id="connDot"></span>
-    <h1>TPL SCANNER — STATUS</h1>
+    <h1>VLP_LIDAR SCANNER — STATUS</h1>
   </header>
   <main>
     <nav class="tabnav">
@@ -474,7 +474,7 @@ function pollNetInfo() {
       const parts = [];
       if (info.ssid) parts.push(info.ssid);
       if (info.wlan0_ip) parts.push(info.wlan0_ip);
-      // The GUI HTTP port (tpl-gui-http.service, see README.md), not
+      // The GUI HTTP port (vlp-gui-http.service, see README.md), not
       // rosbridge's 9090 -- this line is "how a phone/tablet reaches this
       // device," and that's the port they'd actually type into a browser.
       parts.push(':8080');

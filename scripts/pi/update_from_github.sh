@@ -3,17 +3,17 @@
 #
 # This is what the full GUI's Config -> General -> "Update from GitHub"
 # button runs (via POST /api/update on range_http_server.py). It is the
-# same steps as a manual deploy: git pull, stop tpl-scanner.service,
+# same steps as a manual deploy: git pull, stop vlp-scanner.service,
 # colcon build, start the service again.
 #
-# It must NOT run as a child of any tpl-* service: stopping
-# tpl-scanner.service (or restarting the GUI's own HTTP server at the end)
+# It must NOT run as a child of any vlp-* service: stopping
+# vlp-scanner.service (or restarting the GUI's own HTTP server at the end)
 # would kill it mid-update, because systemd kills every process in a
 # service's cgroup (KillMode=control-group; see HANDOFF.md's 2026-09-11
 # "poweroff genuinely never worked" entry). range_http_server.py therefore
-# launches it with `sudo systemd-run --unit=tpl-update --uid=tpl ...`, which
+# launches it with `sudo systemd-run --unit=vlp-update --uid=vlp ...`, which
 # puts it in its own transient unit owned by PID 1. That unit name doubles
-# as a lock: systemd refuses to start a second tpl-update while one is
+# as a lock: systemd refuses to start a second vlp-update while one is
 # running.
 #
 # Progress is written to $STATE_DIR/status.json (read by GET
@@ -29,13 +29,13 @@
 main() {
   REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   WS_DIR="$REPO_DIR/ros2_ws"
-  ROS_SETUP="${TPL_ROS_SETUP:-$HOME/micromamba/envs/ros2/setup.bash}"
-  BRANCH="${TPL_UPDATE_BRANCH:-main}"
-  STATE_DIR="${TPL_UPDATE_STATE_DIR:-$HOME/.tpl_update}"
+  ROS_SETUP="${VLP_ROS_SETUP:-$HOME/micromamba/envs/ros2/setup.bash}"
+  BRANCH="${VLP_UPDATE_BRANCH:-main}"
+  STATE_DIR="${VLP_UPDATE_STATE_DIR:-$HOME/.vlp_update}"
   STATUS="$STATE_DIR/status.json"
   LOG="$STATE_DIR/update.log"
-  # Set TPL_UPDATE_DRY_RUN=1 to test without touching services or building.
-  DRY_RUN="${TPL_UPDATE_DRY_RUN:-0}"
+  # Set VLP_UPDATE_DRY_RUN=1 to test without touching services or building.
+  DRY_RUN="${VLP_UPDATE_DRY_RUN:-0}"
 
   mkdir -p "$STATE_DIR"
   : > "$LOG"
@@ -82,7 +82,7 @@ main() {
   git log --oneline "$OLD_REV..$NEW_REV"
 
   set_status running "Stopping the scanner" ""
-  svc stop tpl-scanner.service || log "WARNING: stopping tpl-scanner.service failed; building anyway"
+  svc stop vlp-scanner.service || log "WARNING: stopping vlp-scanner.service failed; building anyway"
 
   set_status running "Building (this takes a few minutes)" ""
   local build_ok=1
@@ -96,15 +96,15 @@ main() {
   fi
 
   set_status running "Starting the scanner" ""
-  if ! svc start tpl-scanner.service; then
-    fail "the new code was built but tpl-scanner.service did not start. See the log."
+  if ! svc start vlp-scanner.service; then
+    fail "the new code was built but vlp-scanner.service did not start. See the log."
   fi
 
   # Give it a few seconds, then make sure it didn't crash straight away.
   if [ "$DRY_RUN" != "1" ]; then
     sleep 8
-    if ! systemctl is-active --quiet tpl-scanner.service; then
-      fail "tpl-scanner.service stopped again right after starting. See journalctl -u tpl-scanner.service."
+    if ! systemctl is-active --quiet vlp-scanner.service; then
+      fail "vlp-scanner.service stopped again right after starting. See journalctl -u vlp-scanner.service."
     fi
   fi
 
@@ -118,7 +118,7 @@ main() {
   # Last, restart the GUI's own web servers so changes to
   # range_http_server.py take effect. The status file is already final, so
   # the page just sees a brief gap in polling.
-  svc restart tpl-gui-http-full.service tpl-gui-http.service \
+  svc restart vlp-gui-http-full.service vlp-gui-http.service \
     || log "WARNING: restarting the GUI web servers failed"
   return 0
 }

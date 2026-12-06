@@ -394,7 +394,7 @@ def write_e57(
     acq_start = float(metadata.get("acquisition_start_unix", now))
     acq_end = float(metadata.get("acquisition_end_unix", acq_start))
     station_name = _xml_escape(str(metadata.get("station_name", "scan")))
-    description = _xml_escape(str(metadata.get("description", "TPL (Terrestrial Panning Lidar) scan_aggregator output")))
+    description = _xml_escape(str(metadata.get("description", "VLP_LIDAR scan_aggregator output")))
     sensor_vendor = _xml_escape(str(metadata.get("sensor_vendor", "Velodyne")))
     sensor_model = _xml_escape(str(metadata.get("sensor_model", "VLP-16")))
     sensor_serial = metadata.get("sensor_serial")
@@ -456,7 +456,7 @@ def write_e57(
   <guid type="String"><![CDATA[{file_guid}]]></guid>
   <versionMajor type="Integer">1</versionMajor>
   <versionMinor type="Integer">0</versionMinor>
-  <e57LibraryVersion type="String"><![CDATA[TPL e57_writer.py (hand-rolled, see HANDOFF.md)]]></e57LibraryVersion>
+  <e57LibraryVersion type="String"><![CDATA[VLP_LIDAR e57_writer.py (hand-rolled, see HANDOFF.md)]]></e57LibraryVersion>
   <coordinateMetadata type="String"><![CDATA[{coordinate_metadata}]]></coordinateMetadata>
   <creationDateTime type="Structure">
     <dateTimeValue type="Float">{now!r}</dateTimeValue>

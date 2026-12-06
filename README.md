@@ -1,4 +1,11 @@
-# TPL — Terrestrial Panning Lidar
+# VLP_LIDAR
+
+> **Direction as of 2026-12-06:** this repo is moving the scanner to an
+> ESP32-P4-NANO controller that logs raw VLP-16 data to SD, with all
+> point-cloud processing in an offline PC tool. See
+> [`docs/esp32p4/ARCHITECTURE.md`](docs/esp32p4/ARCHITECTURE.md). Everything
+> below describes the earlier Raspberry Pi + ROS2 version, kept for
+> reference.
 
 A tripod-mounted Velodyne VLP-16 on a stepper-driven external tilt axis.
 The VLP-16 spins internally in azimuth; the external axis rotates the
@@ -122,7 +129,7 @@ competing desktop process) isn't surprised by what's actually running.
 Before writing a fresh image, open the advanced options (gear icon) and
 set:
 
-- a hostname (e.g. `tpl-scanner`)
+- a hostname (e.g. `vlp-scanner`)
 - SSH enabled, with your public key (or a password if you don't have a
   key pair yet)
 - WiFi SSID/password, if the Pi won't be on Ethernet immediately
@@ -167,8 +174,8 @@ laptop.
 ### 3. Get the code onto the Pi
 
 ```bash
-git clone https://github.com/LeonSutliffe/TPL_LIDAR.git
-cd TPL_LIDAR
+git clone https://github.com/LeonSutliffe/VLP_LIDAR.git
+cd VLP_LIDAR
 ```
 
 ### 4. Install ROS2 — RoboStack via micromamba (confirmed working, 2026-09-07)
@@ -209,7 +216,7 @@ explicitly.
 ### 5. Build the workspace (confirmed working, 2026-09-07)
 
 ```bash
-cd ~/TPL_LIDAR/ros2_ws
+cd ~/VLP_LIDAR/ros2_ws
 source ~/micromamba/envs/ros2/setup.bash
 colcon build
 ```
@@ -230,7 +237,7 @@ nothing to configure for the local save path itself; USB only matters if
 you want to copy scans off onto a stick.
 
 - The export target is whatever's actually mounted under
-  `/media/tpl/` (`USB_MEDIA_ROOT`/`_find_usb_export_dir` in
+  `/media/vlp/` (`USB_MEDIA_ROOT`/`_find_usb_export_dir` in
   `scan_aggregator/node.py`) — this rig's desktop environment
   (PCManFM/udisks2) already auto-mounts any inserted USB storage under
   `/media/<user>/<volume label>` with no setup needed, and no particular
@@ -244,7 +251,7 @@ you want to copy scans off onto a stick.
   directly readable on Windows. `sudo apt install exfatprogs` if
   `exfatlabel`/`mkfs.exfat` aren't already present (they are on the
   actual Pi's Debian trixie image).
-- If nothing is mounted under `/media/tpl/` when you click "Export to
+- If nothing is mounted under `/media/vlp/` when you click "Export to
   USB", the GUI reports a clear error rather than silently writing
   anywhere else.
 
@@ -262,7 +269,7 @@ ros2 launch scanner_bringup bringup.launch.py rviz:=false
 
 `rviz:=false` is standard on the Pi, not just an optional flag — there's
 no real monitor for it to render into, so it's not just wasted
-RAM/CPU/GPU on this deployment, it's pure overhead (the `tpl-scanner.service`
+RAM/CPU/GPU on this deployment, it's pure overhead (the `vlp-scanner.service`
 unit in step 9 already always includes it). Other useful launch args
 (see `scanner_bringup/launch/bringup.launch.py`): `enable_pointcloud:=false`
 (skip point cloud conversion if not needed), `record_bag:=true` (raw
@@ -285,20 +292,20 @@ Two things needed for that, both new:
   built in — no hostapd/dnsmasq hand-rolling needed:
 
   ```bash
-  sudo nmcli connection add type wifi ifname wlan0 con-name TPL-Hotspot \
-      autoconnect yes ssid TPL-Scanner
-  sudo nmcli connection modify TPL-Hotspot 802-11-wireless.mode ap \
+  sudo nmcli connection add type wifi ifname wlan0 con-name VLP-Hotspot \
+      autoconnect yes ssid VLP-Scanner
+  sudo nmcli connection modify VLP-Hotspot 802-11-wireless.mode ap \
       802-11-wireless.band bg ipv4.method shared
-  sudo nmcli connection modify TPL-Hotspot wifi-sec.key-mgmt wpa-psk \
+  sudo nmcli connection modify VLP-Hotspot wifi-sec.key-mgmt wpa-psk \
       wifi-sec.psk "change-this-password"
   ```
 
   **Profile created and configured on the real Pi, 2026-09-07 —
-  deliberately not activated yet.** `nmcli connection up TPL-Hotspot`
+  deliberately not activated yet.** `nmcli connection up VLP-Hotspot`
   actually switches `wlan0` over immediately, which would have cut the
   SSH session doing this setup (it's on the same home WiFi) — so this
   step stopped short of the live switchover. Pick your own real password
-  before actually using this (`sudo nmcli connection modify TPL-Hotspot
+  before actually using this (`sudo nmcli connection modify VLP-Hotspot
   wifi-sec.psk "<new password>"`); do this at the Pi itself, or over SSH
   on a connection you're fine losing, since either the modify or the
   first `connection up` can knock you off if you're on `wlan0`.
@@ -323,14 +330,14 @@ Two things needed for that, both new:
     the switching itself with no command needed — it prefers joining
     home WiFi whenever that network is actually in range (so the Pi gets
     real internet/SSH access for updates, `git pull`, etc.), and falls
-    back to hosting `TPL-Hotspot` automatically whenever it isn't (i.e.
+    back to hosting `VLP-Hotspot` automatically whenever it isn't (i.e.
     out in the field). Find the home-WiFi profile's exact name first
     (`nmcli connection show`, likely just the SSID itself if it came from
     the Imager's preconfigured WiFi), then:
 
     ```bash
     sudo nmcli connection modify "<home-wifi-profile-name>" connection.autoconnect-priority 10
-    sudo nmcli connection modify TPL-Hotspot connection.autoconnect-priority 0 connection.autoconnect yes
+    sudo nmcli connection modify VLP-Hotspot connection.autoconnect-priority 0 connection.autoconnect yes
     ```
 
     **Priorities set and confirmed on the real Pi** (`nmcli -f NAME,
@@ -348,18 +355,18 @@ Two things needed for that, both new:
     trip) — two one-line scripts:
 
     ```bash
-    # /usr/local/bin/tpl-wifi-hotspot
+    # /usr/local/bin/vlp-wifi-hotspot
     #!/bin/bash
-    exec nmcli connection up TPL-Hotspot
+    exec nmcli connection up VLP-Hotspot
     ```
     ```bash
-    # /usr/local/bin/tpl-wifi-home
+    # /usr/local/bin/vlp-wifi-home
     #!/bin/bash
     exec nmcli connection up "<home-wifi-profile-name>"
     ```
-    `sudo chmod +x /usr/local/bin/tpl-wifi-*` after creating both.
+    `sudo chmod +x /usr/local/bin/vlp-wifi-*` after creating both.
     **Both scripts created and confirmed executable on the real Pi.**
-    Running `tpl-wifi-home` from an active hotspot-connected SSH session
+    Running `vlp-wifi-home` from an active hotspot-connected SSH session
     will drop that session immediately (expected — the switch itself is
     what disconnects it), but completes on the Pi regardless of whether
     anything was there to see the output.
@@ -367,7 +374,7 @@ Two things needed for that, both new:
 - **Changing either profile's SSID/password from the GUI, instead of SSH
   + nmcli by hand**: Config → Network on `index.html` (`scripts/pi/
   wifi_config_node.py`, a standalone script + its own
-  `tpl-wifi-config.service`, same pattern as `status_display.py` — see
+  `vlp-wifi-config.service`, same pattern as `status_display.py` — see
   that service's own setup alongside step 9 below). Reads/writes both
   profiles above directly; saving new home-WiFi credentials while
   currently connected through it can still drop the session at the next
@@ -383,8 +390,8 @@ Two things needed for that, both new:
   this GUI's own no-build-step philosophy:
 
   ```bash
-  cd ~/TPL_LIDAR/web/tilt_axis_gui_full
-  python3 ~/TPL_LIDAR/scripts/pi/range_http_server.py 8081
+  cd ~/VLP_LIDAR/web/tilt_axis_gui_full
+  python3 ~/VLP_LIDAR/scripts/pi/range_http_server.py 8081
   ```
 
   Use `range_http_server.py` (a same-directory drop-in for
@@ -396,7 +403,7 @@ Two things needed for that, both new:
   project zip bundle). Found 2026-09-20 from real "zip download fails"
   and ">1GB file hangs saying Resuming…" reports — see HANDOFF.md.
 
-  A phone joined to `TPL-Scanner` then opens `http://10.42.0.1:8081` and
+  A phone joined to `VLP-Scanner` then opens `http://10.42.0.1:8081` and
   gets the real GUI. Port 8080 stays reserved for the onboard kiosk's own
   `status.html` (see "Onboard screen" below), unaffected by this. The GUI's rosbridge address field now **defaults to
   whatever host served the page** rather than always `localhost` (fixed
@@ -407,11 +414,11 @@ Two things needed for that, both new:
 
 **HTTP serving confirmed working on the real Pi**, 2026-09-07 —
 `curl http://localhost:8080/index.html` returned a real `200`, exact
-byte count matching the file's actual size, via the `tpl-gui-http.service`
+byte count matching the file's actual size, via the `vlp-gui-http.service`
 systemd unit in step 9 (not tested manually with a plain
 `python3 -m http.server` invocation, since the service does the same
 thing). **Still not tested**: an actual phone/tablet joined to
-`TPL-Scanner`, and the whole "leave home WiFi range, hotspot takes over,
+`VLP-Scanner`, and the whole "leave home WiFi range, hotspot takes over,
 phone connects" flow together — the hotspot connection itself was
 deliberately never activated this session (see above). The GUI's
 smarter address default was independently verified earlier (served over
@@ -421,7 +428,7 @@ confirmed unaffected).
 ### 9. Auto-start everything on boot (systemd — confirmed working across a real reboot, 2026-09-07)
 
 Ties the above together into an actual zero-touch device: power it on,
-wait, join `TPL-Scanner` from a phone, done — no SSH needed for normal
+wait, join `VLP-Scanner` from a phone, done — no SSH needed for normal
 field use (still available for changes/debugging).
 
 **One real bug caught and fixed here**: the `ExecStart` below only
@@ -432,20 +439,20 @@ Windows/WSL2 side that step happened implicitly (launched via
 wrapper, so the original version of this unit would have failed outright
 with `ros2: command not found`. Fixed by sourcing both, in order, in the
 actual unit installed on the Pi. Also: `pi` was never this Pi's real
-user (it's `tpl` — see the OS note in step 1); substitute your own
+user (it's `vlp` — see the OS note in step 1); substitute your own
 username and home directory throughout.
 
-`/etc/systemd/system/tpl-scanner.service`:
+`/etc/systemd/system/vlp-scanner.service`:
 ```ini
 [Unit]
-Description=TPL scanner ROS2 stack
+Description=VLP_LIDAR scanner ROS2 stack
 After=network.target
 
 [Service]
 Type=simple
-User=tpl
-WorkingDirectory=/home/tpl/TPL_LIDAR/ros2_ws
-ExecStart=/bin/bash -c 'source /home/tpl/micromamba/envs/ros2/setup.bash && source install/setup.bash && ros2 launch scanner_bringup bringup.launch.py rviz:=false'
+User=vlp
+WorkingDirectory=/home/vlp/VLP_LIDAR/ros2_ws
+ExecStart=/bin/bash -c 'source /home/vlp/micromamba/envs/ros2/setup.bash && source install/setup.bash && ros2 launch scanner_bringup bringup.launch.py rviz:=false'
 Restart=on-failure
 RestartSec=5
 
@@ -453,19 +460,19 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-`/etc/systemd/system/tpl-gui-http.service` — serves the onboard kiosk's
+`/etc/systemd/system/vlp-gui-http.service` — serves the onboard kiosk's
 own `status.html` at port 8080 (see "Onboard screen" below); port 8080
 is reserved for a future simplified GUI here too, once built:
 ```ini
 [Unit]
-Description=TPL scanner GUI static file server (kiosk / simplified GUI)
+Description=VLP_LIDAR scanner GUI static file server (kiosk / simplified GUI)
 After=network.target
 
 [Service]
 Type=simple
-User=tpl
-WorkingDirectory=/home/tpl/TPL_LIDAR/web/tilt_axis_gui
-ExecStart=/usr/bin/python3 /home/tpl/TPL_LIDAR/scripts/pi/range_http_server.py 8080
+User=vlp
+WorkingDirectory=/home/vlp/VLP_LIDAR/web/tilt_axis_gui
+ExecStart=/usr/bin/python3 /home/vlp/VLP_LIDAR/scripts/pi/range_http_server.py 8080
 Restart=on-failure
 RestartSec=5
 
@@ -473,21 +480,21 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-`/etc/systemd/system/tpl-gui-http-full.service` — serves the full GUI
+`/etc/systemd/system/vlp-gui-http-full.service` — serves the full GUI
 (`index.html`, every Scan/Scans/Config tab and setting) at port 8081.
 Moved here from port 8080 on 2026-09-15 (see HANDOFF.md) specifically
 so 8080 could be freed for a simplified GUI aimed at the onboard kiosk/
 quick remote use, without touching the full GUI's own functionality:
 ```ini
 [Unit]
-Description=TPL scanner full GUI static file server
+Description=VLP_LIDAR scanner full GUI static file server
 After=network.target
 
 [Service]
 Type=simple
-User=tpl
-WorkingDirectory=/home/tpl/TPL_LIDAR/web/tilt_axis_gui_full
-ExecStart=/usr/bin/python3 /home/tpl/TPL_LIDAR/scripts/pi/range_http_server.py 8081
+User=vlp
+WorkingDirectory=/home/vlp/VLP_LIDAR/web/tilt_axis_gui_full
+ExecStart=/usr/bin/python3 /home/vlp/VLP_LIDAR/scripts/pi/range_http_server.py 8081
 Restart=on-failure
 RestartSec=5
 
@@ -495,20 +502,20 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-`/etc/systemd/system/tpl-wifi-config.service` (backs Config → Network on
+`/etc/systemd/system/vlp-wifi-config.service` (backs Config → Network on
 the GUI — see the "Wi-Fi hotspot" section above; not part of the ROS2
 launch tree, its own independent node, same reasoning as
 `status_display.py`):
 ```ini
 [Unit]
-Description=TPL scanner WiFi configuration bridge
-After=network.target tpl-scanner.service
+Description=VLP_LIDAR scanner WiFi configuration bridge
+After=network.target vlp-scanner.service
 
 [Service]
 Type=simple
-User=tpl
-WorkingDirectory=/home/tpl/TPL_LIDAR
-ExecStart=/bin/bash -c 'source /home/tpl/micromamba/envs/ros2/setup.bash && python3 scripts/pi/wifi_config_node.py'
+User=vlp
+WorkingDirectory=/home/vlp/VLP_LIDAR
+ExecStart=/bin/bash -c 'source /home/vlp/micromamba/envs/ros2/setup.bash && python3 scripts/pi/wifi_config_node.py'
 Restart=on-failure
 RestartSec=5
 
@@ -517,10 +524,10 @@ WantedBy=multi-user.target
 ```
 
 ```bash
-sudo systemctl enable --now tpl-scanner.service tpl-gui-http.service tpl-gui-http-full.service tpl-wifi-config.service
+sudo systemctl enable --now vlp-scanner.service vlp-gui-http.service vlp-gui-http-full.service vlp-wifi-config.service
 ```
 
-Also add `TPL-Hotspot`'s `autoconnect yes` (already set above) so the
+Also add `VLP-Hotspot`'s `autoconnect yes` (already set above) so the
 hotspot itself comes back on its own after a power cycle too — the three
 together (hotspot, ROS2 stack, GUI server) are what make this a genuinely
 self-contained device rather than one that still needs an SSH session
@@ -529,14 +536,14 @@ after every boot.
 **Required for the GUI's "Shutdown Everything" button to actually power
 off the Pi** (added 2026-09-10 — see `HANDOFF.md`): that button SIGINTs
 the launch tree and then runs `sudo shutdown -h now` from inside
-`tilt_axis_bridge`, which runs as `tpl` under a systemd service with no
+`tilt_axis_bridge`, which runs as `vlp` under a systemd service with no
 terminal attached — without passwordless sudo for that command, it'll
 hang forever waiting for a password nobody can type, silently leaving
 the Pi powered on. Grant it narrowly, not blanket `NOPASSWD: ALL`:
 
 ```bash
-echo 'tpl ALL=(ALL) NOPASSWD: /sbin/shutdown' | sudo tee /etc/sudoers.d/tpl-shutdown
-sudo chmod 440 /etc/sudoers.d/tpl-shutdown
+echo 'vlp ALL=(ALL) NOPASSWD: /sbin/shutdown' | sudo tee /etc/sudoers.d/vlp-shutdown
+sudo chmod 440 /etc/sudoers.d/vlp-shutdown
 ```
 
 **Not yet applied/verified on the real Pi this pass** — confirm this is
@@ -557,13 +564,13 @@ activation (see step 8) and joining it from a real phone.
 
 **Update from GitHub button** (full GUI, Config → General → Software
 update): runs `scripts/pi/update_from_github.sh`, which does the same as a
-manual deploy (`git pull`, stop `tpl-scanner.service`, `colcon build`,
-start it, then restart both `tpl-gui-http*` services). The GUI's web server
-starts it with `sudo -n systemd-run --unit=tpl-update ...` so it isn't
+manual deploy (`git pull`, stop `vlp-scanner.service`, `colcon build`,
+start it, then restart both `vlp-gui-http*` services). The GUI's web server
+starts it with `sudo -n systemd-run --unit=vlp-update ...` so it isn't
 killed when the services it restarts go down, which needs passwordless
-sudo for `systemd-run` and `systemctl` (the real Pi's `tpl` user already
+sudo for `systemd-run` and `systemctl` (the real Pi's `vlp` user already
 has `NOPASSWD: ALL`). The Pi must have internet (home Wi-Fi, not the
-hotspot). Progress and the log are in `~/.tpl_update/`. It refuses to run
+hotspot). Progress and the log are in `~/.vlp_update/`. It refuses to run
 if tracked files were edited on the Pi, and the GUI blocks it during a
 scan. Can also be run by hand: `bash scripts/pi/update_from_github.sh`.
 
@@ -597,7 +604,7 @@ GUI is (plain rosbridge WebSocket subscriptions to
 `/tilt_axis_bridge/status`, `/vlp16_config/status`,
 `/scan_aggregator/status`), with the network line filled from a tiny
 separate JSON file (`net_info.json`, refreshed every 5s by
-`tpl-net-info.timer`, since a browser page can't query network
+`vlp-net-info.timer`, since a browser page can't query network
 interfaces directly). SSH remains the way to actually debug/administer
 the Pi regardless of what's on this screen, so nothing about general
 debuggability was actually lost by this reversal.
@@ -606,16 +613,16 @@ Setup, via [`scripts/pi/write_net_info.sh`](scripts/pi/write_net_info.sh)
 and [`scripts/pi/labwc_autostart`](scripts/pi/labwc_autostart) (both
 tracked in this repo):
 ```bash
-sudo tee /etc/systemd/system/tpl-net-info.service > /dev/null <<'EOF'
+sudo tee /etc/systemd/system/vlp-net-info.service > /dev/null <<'EOF'
 [Unit]
 Description=Write current network info for the onboard status display
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash /home/tpl/TPL_LIDAR/scripts/pi/write_net_info.sh
+ExecStart=/bin/bash /home/vlp/VLP_LIDAR/scripts/pi/write_net_info.sh
 EOF
 
-sudo tee /etc/systemd/system/tpl-net-info.timer > /dev/null <<'EOF'
+sudo tee /etc/systemd/system/vlp-net-info.timer > /dev/null <<'EOF'
 [Unit]
 Description=Refresh onboard status display's network info every 5s
 
@@ -627,12 +634,12 @@ OnUnitActiveSec=5s
 WantedBy=timers.target
 EOF
 
-sudo systemctl enable --now tpl-net-info.timer
+sudo systemctl enable --now vlp-net-info.timer
 
 cp scripts/pi/labwc_autostart ~/.config/labwc/autostart
 chmod +x ~/.config/labwc/autostart
 ```
-The autostart script waits for `tpl-gui-http.service` (step 9) to
+The autostart script waits for `vlp-gui-http.service` (step 9) to
 actually be serving before launching Chromium in `--kiosk` mode, rather
 than a fixed sleep. **One real, non-obvious gotcha it works around**:
 without `--password-store=basic`, Chromium's first launch on a fresh
@@ -679,7 +686,7 @@ GUI's old "choose storage location" folder picker is gone with it.
 
 **Where scans live**: `web/tilt_axis_gui_full/scans/` (`OUTPUT_DIR` in
 `scan_aggregator/node.py`) — deliberately inside the folder
-`tpl-gui-http-full.service` already serves (see "Serve the GUI itself
+`vlp-gui-http-full.service` already serves (see "Serve the GUI itself
 over HTTP" above), so every finished scan is downloadable straight from
 the browser with zero extra server code.
 
@@ -687,7 +694,7 @@ the browser with zero extra server code.
 scan with size, timestamp, and whether it's already been exported to USB.
 Each row has:
 - **Download** — fetches the file directly from this same page's origin.
-- **Export to USB** — copies it to whatever's mounted under `/media/tpl/`
+- **Export to USB** — copies it to whatever's mounted under `/media/vlp/`
   (see USB storage above) on a background thread, with live progress (files can be
   multi-hundred-MB+, so this can take a while at USB write speed) and the
   same fsync-durability guarantee the original write uses (see
@@ -762,7 +769,7 @@ the right surface, or for offline analysis away from the rig:
    (range past ~150°) runs as usual via the GUI:
    ```bash
    source ~/micromamba/envs/ros2/setup.bash
-   source ~/TPL_LIDAR/ros2_ws/install/setup.bash
+   source ~/VLP_LIDAR/ros2_ws/install/setup.bash
    python3 scripts/calibration/capture_raw_for_mount_calibration.py -o mount_calibration_raw.npz
    ```
    Ctrl+C once the scan finishes to save. This listens to the *raw*

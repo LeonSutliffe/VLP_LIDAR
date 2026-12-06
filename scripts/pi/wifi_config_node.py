@@ -14,7 +14,7 @@ package isn't worth it for something this small. Not part of
 scanner_bringup's launch tree either -- ROS2 discovery is domain-wide,
 not launch-file-scoped, so this reaches rosbridge/the GUI exactly the
 same way whether it's launched from there or, as here, its own
-independent systemd service (tpl-wifi-config.service).
+independent systemd service (vlp-wifi-config.service).
 
 Hardcodes this rig's two real profile names -- same "hardcode this rig's
 real values" convention already used throughout this project (OUTPUT_DIR,
@@ -41,7 +41,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 HOME_WIFI_PROFILE = "netplan-wlan0-LiFi"
-HOTSPOT_PROFILE = "TPL-Hotspot"
+HOTSPOT_PROFILE = "VLP-Hotspot"
 
 # WPA-PSK passphrase length limits -- nmcli/wpa_supplicant reject anything
 # outside this range outright, so check here and return a clear message

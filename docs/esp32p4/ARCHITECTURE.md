@@ -1,4 +1,4 @@
-# TPL on ESP32-P4-NANO: architecture outline (draft 4)
+# VLP_LIDAR on ESP32-P4-NANO: architecture outline (draft 4)
 
 Status: **draft for discussion, updated 2026-12-06** with Leon's answers to
 question batches 1–3. Nothing here is built yet. Items marked **(Q)** wait on an
@@ -12,7 +12,7 @@ builds the point cloud live, all at once. The new design splits that in two:
 | Where | Job |
 |---|---|
 | **Scanner (ESP32-P4-NANO)** | Spin the head one full turn, receive raw VLP-16 packets, read the motor encoder, stamp everything with one clock, write it **raw** to microSD. One button, one status indicator, phone page over WiFi. No point-cloud maths. |
-| **PC tool (`tpl_process`, Python, Windows)** | Read the raw file afterwards, decode packets, give every point its own angle (deskew), apply calibration and mount offsets, write **PCD, E57 or LAS** (user's choice). |
+| **PC tool (`vlp_process`, Python, Windows)** | Read the raw file afterwards, decode packets, give every point its own angle (deskew), apply calibration and mount offsets, write **PCD, E57 or LAS** (user's choice). |
 
 Data rates (VLP-16, 1206-byte packets):
 
@@ -126,7 +126,7 @@ of day ever matters.
 ## 5. Firmware (ESP-IDF, C)
 
 ```
-firmware/tpl_head/
+firmware/vlp_head/
   main/               app_main: boot, start tasks, task watchdog
   components/
     mks/              MKS 42D protocol (port of mks_protocol.py and the
@@ -206,7 +206,7 @@ reason). No scan list, no downloads, no settings pages: scans save straight
 to SD. Return mode (single/dual) is set on the VLP's own web page for now.
 Firmware updates go over USB-C until OTA is worth adding.
 
-## 6. PC tool (`pc_tool/tpl_process`, Python)
+## 6. PC tool (`pc_tool/vlp_process`, Python)
 
 Reuses code that already works in this repo:
 
@@ -228,8 +228,8 @@ Runs on Windows (Leon_ProArt). Command line first, simple GUI later.
 ## 7. Repo layout
 
 ```
-firmware/tpl_head/     ESP-IDF project (new)
-pc_tool/tpl_process/   offline processor (new, reuses Python above)
+firmware/vlp_head/     ESP-IDF project (new)
+pc_tool/vlp_process/   offline processor (new, reuses Python above)
 web/head_ui/           phone page served by the P4 (new)
 docs/esp32p4/          this outline, wiring, bring-up checklist
 ros2_ws/, web/, scripts/pi/   Pi system, kept for reference

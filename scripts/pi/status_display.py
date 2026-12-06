@@ -82,7 +82,7 @@ class StatusDisplayNode(Node):
 
     def _render(self) -> None:
         lines = [
-            "TPL scanner status",
+            "VLP_LIDAR scanner status",
             "-------------------",
             f"scan: {self._scan_status}",
             f"tilt: {self._tilt_status}",
