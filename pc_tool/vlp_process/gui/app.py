@@ -6,6 +6,7 @@ import os
 import sys
 
 from PySide6.QtCore import QProcess
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 
 from .. import __version__
@@ -38,8 +39,19 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vlp_icon.png")
+
+
 def main(argv=None) -> int:
+    if sys.platform == "win32":
+        # own taskbar identity, so Windows shows our icon instead of Python's
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VLP_LIDAR.processor")
+        except Exception:
+            pass
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
+    app.setWindowIcon(QIcon(ICON))
     w = MainWindow()
     w.show()
     paths = [a for a in (argv if argv is not None else sys.argv)[1:] if os.path.exists(a)]

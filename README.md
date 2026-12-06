@@ -1,3 +1,5 @@
+<p align="center"><img src="branding/vlp_logo.svg" alt="VLP_LIDAR" width="420"></p>
+
 # VLP_LIDAR
 
 > **Direction as of 2026-12-06:** this repo is moving the scanner to an

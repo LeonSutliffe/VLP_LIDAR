@@ -29,6 +29,7 @@ $s = $ws.CreateShortcut($lnk)
 $s.TargetPath = $pyw
 $s.Arguments = "-m vlp_process.gui"
 $s.WorkingDirectory = $here
+$s.IconLocation = (Join-Path $here "vlp_process\gui\vlp_icon.ico") + ",0"
 $s.Description = "VLP_LIDAR: raw scans in, point clouds out; flash the head"
 $s.Save()
 Write-Host ""

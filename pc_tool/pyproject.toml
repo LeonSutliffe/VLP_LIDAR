@@ -25,3 +25,6 @@ vlp-process-gui = "vlp_process.gui.app:main"
 
 [tool.setuptools]
 packages = ["vlp_process", "vlp_process.writers", "vlp_process.gui"]
+
+[tool.setuptools.package-data]
+"vlp_process.gui" = ["vlp_icon.png", "vlp_icon.ico"]

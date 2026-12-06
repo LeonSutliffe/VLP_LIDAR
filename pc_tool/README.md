@@ -1,3 +1,5 @@
+<img src="../branding/vlp_icon.svg" alt="" width="72" align="right">
+
 # vlp_process (PC app)
 
 Turns raw scans from the ESP32-P4 scanner (`scan.pcap`, format in
