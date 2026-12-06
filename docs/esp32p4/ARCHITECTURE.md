@@ -1,7 +1,7 @@
-# TPL on ESP32-P4-NANO: architecture outline (draft 3)
+# TPL on ESP32-P4-NANO: architecture outline (draft 4)
 
-Status: **draft for discussion, updated 2026-12-05** with Leon's answers to
-question batch 1. Nothing here is built yet. Items marked **(Q)** wait on an
+Status: **draft for discussion, updated 2026-12-06** with Leon's answers to
+question batches 1–3. Nothing here is built yet. Items marked **(Q)** wait on an
 answer; open questions are at the bottom.
 
 ## 1. The big idea
@@ -48,8 +48,9 @@ Scan sequence:
    mount offsets, calibration ids, start encoder count).
 3. Start rotation at the RPM set on the phone (MKS speed mode, 0xF6) with a gentle ramp.
    Logging starts **before** motion, so the ramp is recorded too.
-4. Stop when the scan duration set on the phone has passed (how this
-   relates to "always 360°" is (Q)); ramp down.
+4. Keep turning until the scan duration set on the phone has passed,
+   then ramp down. RPM x duration may be several turns; that is fine. The
+   phone warns if the settings give less than one full turn.
 5. Write the footer, close and `fsync`.
 6. **Completeness check on the device**: lidar packet gaps, angle covered
    vs 360°, RS485 errors, SD stalls, speed steadiness. Result goes to the
@@ -59,9 +60,9 @@ Scan sequence:
 
 ```
  ┌───────────────────────── scanner ─────────────────────────────┐
- │ 12 V in ──┬── VLP-16 (via interface box)                       │
- │           ├── MKS SERVO42D ── thin NEMA17 (closed loop)        │
- │           └── 12→5 V buck ── ESP32-P4-NANO                     │
+ │ drill battery ─ 12 V regulator ─┬ VLP-16 (via interface box)                       │
+ │                                 ├ MKS 42D ─ thin NEMA17         │
+ │                                 └ 12→5 V buck ─ ESP32-P4-NANO   │
  │                                                                │
  │ ESP32-P4-NANO                                                  │
  │   RJ45 10/100 ───────────────── VLP-16 Ethernet (direct)       │
@@ -78,6 +79,11 @@ Scan sequence:
   /RE pins tie together to one GPIO driven as the UART's RTS, and ESP-IDF's
   `UART_MODE_RS485_HALF_DUPLEX` switches direction in hardware, with no
   software timing.
+- Everything (battery, VLP, P4, MKS) rides on the turning part; the motor
+  shaft is fixed to the base. No slip ring, no cables to the base.
+- Optional, cheap: a resistor divider from the battery to a P4 ADC pin so
+  the phone and pre-check can show battery level and refuse to start a
+  scan on a nearly flat pack.
 - **No GPS/PPS wiring, no IMU, no display.** See section 4 for why GPS isn't
   needed.
 
@@ -168,6 +174,14 @@ One scan = one folder on the SD card:
 Date and time come from the phone when it connects (or NTP on home WiFi);
 until then the P4 uses a running scan number.
 
+### No phone needed to scan
+
+Settings (project name, scan name, RPM, duration) are saved in NVS the
+moment they are set. After that the phone is optional: pressing the
+onboard button starts the next scan with the saved settings. If no scan
+name was entered, the scan is named by date/time or a running number.
+Losing WiFi mid-scan changes nothing; the scan runs until its time is up.
+
 ### Phone page (kept deliberately small)
 
 Served by the P4, one self-contained HTML file. It does only this
@@ -175,10 +189,17 @@ Served by the P4, one self-contained HTML file. It does only this
 
 - set the **project name** (scan folders go under it)
 - **name** the next scan (default: date + time)
-- **calibrate** the system (what this runs is (Q))
+- **calibrate** the system = run a **mount-offset calibration scan**
+  (fixed settings, flagged `calibration` in scan.json; the PC tool works
+  out the mount offsets from it and resets the staleness count)
 - enter **RPM** and **scan duration**
 - **release stall** (MKS 0x3D)
 - **start / stop** a scan
+
+- **Settings menu**: one extra button, **encoder calibration** (MKS
+  0x80). It first shows a warning popup: *disconnect the base before
+  running this, the motor must turn freely*. Only runs after the user
+  confirms.
 
 Plus one status line so the buttons make sense (ready / scanning / fault +
 reason). No scan list, no downloads, no settings pages: scans save straight
@@ -244,16 +265,13 @@ ESP-IDF on Leon_ProArt: yes (v5.5.x, in progress) · phone page trimmed to
 project name, scan name, calibrate, RPM, duration, release stall,
 start/stop.
 
-## 10. Open questions (batch 3)
+Batch 3 (2026-12-06): keep turning until the duration is up ·
+"calibrate" = mount-offset calibration; encoder calibration is a separate
+settings-menu button with a "disconnect the base" warning · 12 V from a
+drill battery through a 12 V regulator · phone not needed once settings
+are saved; the onboard button starts the next scan.
 
-1. RPM and duration vs "always 360°": e.g. 1 RPM for 60 s is exactly one
-   turn. If duration x RPM is more than a turn, keep turning (more
-   coverage), or is duration really "time for one turn" and RPM follows
-   from it?
-2. "Calibrate the system": the mount calibration (a scan the PC tool
-   uses to work out the puck's mounting angles), the MKS encoder
-   calibration (motor must turn freely), or both?
-3. Where does the 12 V come from on the turning part, a battery?
-4. Stopping by button: you said press = start only, so stopping is from
-   the phone. Should the motor still stop by itself if the phone loses
-   WiFi mid-scan? (I'd say no: let the scan finish.)
+## 10. Open questions
+
+None blocking. Still to decide later: the status indicator hardware
+(maybe a WS2812 ring), and whether to add battery voltage sensing.
