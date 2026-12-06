@@ -1,4 +1,4 @@
-# TPL on ESP32-P4-NANO: architecture outline (draft 2)
+# TPL on ESP32-P4-NANO: architecture outline (draft 3)
 
 Status: **draft for discussion, updated 2026-12-05** with Leon's answers to
 question batch 1. Nothing here is built yet. Items marked **(Q)** wait on an
@@ -46,10 +46,10 @@ Scan sequence:
    25 scans or 2 days).
 2. Open the file, write the header (settings, return mode, firmware version,
    mount offsets, calibration ids, start encoder count).
-3. Start constant-speed rotation (MKS speed mode, 0xF6) with a gentle ramp.
+3. Start rotation at the RPM set on the phone (MKS speed mode, 0xF6) with a gentle ramp.
    Logging starts **before** motion, so the ramp is recorded too.
-4. When the encoder has passed start + 360° (plus a small overrun, (Q)),
-   ramp down and stop.
+4. Stop when the scan duration set on the phone has passed (how this
+   relates to "always 360°" is (Q)); ramp down.
 5. Write the footer, close and `fsync`.
 6. **Completeness check on the device**: lidar packet gaps, angle covered
    vs 360°, RS485 errors, SD stalls, speed steadiness. Result goes to the
@@ -131,12 +131,13 @@ firmware/tpl_head/
                       DONE, FAULT; 100 Hz encoder poller
     vlp/              Ethernet up; UDP 2368 (data) + 8308 (position);
                       stamp, push to ring; packet rate + gap stats;
-                      HTTP client to set return mode / RPM on the VLP
+                      reads the VLP's return mode for the scan header
     rawlog/           PSRAM rings -> SD writer (64 KB aligned writes),
                       pcap format, crash-safe footer, scan.json
-    ui_button_led/    button debounce, indicator patterns (Q)
-    webui/            HTTP + WebSocket over WiFi: phone page, live status,
-                      start/stop, settings, scan list + download, OTA
+    ui_button_led/    button: press = start a scan, nothing else;
+                      indicator driver behind a small interface so a
+                      WS2812 ring or plain LEDs can be swapped in (Q)
+    webui/            HTTP over WiFi: the small phone page + a JSON API
     netcfg/           WiFi: own hotspot + join home WiFi (AP+STA)
     settings/         settings in NVS; calibration counters
 ```
@@ -163,16 +164,26 @@ VeloView and Wireshark open it directly; the PC tool needs only a pcap
 reader plus a parser for port 2370.
 
 One scan = one folder on the SD card:
-`scans/YYYYMMDD_HHMMSS/scan.pcap` + `scan.json` (summary written at close).
+`<project>/<scan name>/scan.pcap` + `scan.json` (summary written at close).
 Date and time come from the phone when it connects (or NTP on home WiFi);
 until then the P4 uses a running scan number.
 
-### Phone page
+### Phone page (kept deliberately small)
 
-Served by the P4, one self-contained HTML file: live status (state, angle,
-packet rate, SD free, VLP return mode, calibration age), start/stop, scan
-speed, return mode, WiFi settings, scan list with download, firmware
-update upload. Scans save straight to SD; WiFi download is a convenience.
+Served by the P4, one self-contained HTML file. It does only this
+(Leon, 2026-12-06):
+
+- set the **project name** (scan folders go under it)
+- **name** the next scan (default: date + time)
+- **calibrate** the system (what this runs is (Q))
+- enter **RPM** and **scan duration**
+- **release stall** (MKS 0x3D)
+- **start / stop** a scan
+
+Plus one status line so the buttons make sense (ready / scanning / fault +
+reason). No scan list, no downloads, no settings pages: scans save straight
+to SD. Return mode (single/dual) is set on the VLP's own web page for now.
+Firmware updates go over USB-C until OTA is worth adding.
 
 ## 6. PC tool (`pc_tool/tpl_process`, Python)
 
@@ -214,8 +225,7 @@ ros2_ws/, web/, scripts/pi/   Pi system, kept for reference
 5. Axis states: pre-check, spin-up, 360°, spin-down, heartbeat, stall.
 6. PC tool: pcap → PCD with clock fit + deskew; compare with a Pi scan of
    the same room.
-7. Button + indicator, phone page, settings, completeness check, E57/LAS.
-8. OTA updates over WiFi.
+7. Button + indicator, phone page, completeness check, E57/LAS.
 
 ## 9. Answers so far (batch 1, 2026-12-05)
 
@@ -227,16 +237,23 @@ hotspot and home network · ESP-IDF (not installed yet) · save straight to
 SD · pcap OK · PCD, E57 and LAS all optional outputs · continuous 360°,
 no homing, no angle choice.
 
-## 10. Open questions (batch 2)
+Batch 2 (2026-12-06): everything rides on the turning part, motor shaft
+fixed to the base · indicator undecided, maybe a WS2812 ring · button =
+press to start, nothing else · RPM and duration set on the phone · install
+ESP-IDF on Leon_ProArt: yes (v5.5.x, in progress) · phone page trimmed to
+project name, scan name, calibrate, RPM, duration, release stall,
+start/stop.
 
-1. Mechanics: does everything (VLP, P4, MKS, 12 V source) ride on the
-   turning part, with the motor's shaft fixed to the base? Where does the
-   12 V come from, a battery on the unit?
-2. Status indicator: one RGB LED (e.g. WS2812), a few plain LEDs, or a
-   buzzer too?
-3. Button: press = start, press during a scan = stop? Long press for
-   anything (e.g. WiFi hotspot on/off)?
-4. Scan speed: how long should one 360° take? 60 s is 1 RPM. Fixed, or
-   chosen on the phone?
-5. Stop exactly at 360°, or overrun a few degrees for a clean seam?
-6. Should I install ESP-IDF on Leon_ProArt for you when we start building?
+## 10. Open questions (batch 3)
+
+1. RPM and duration vs "always 360°": e.g. 1 RPM for 60 s is exactly one
+   turn. If duration x RPM is more than a turn, keep turning (more
+   coverage), or is duration really "time for one turn" and RPM follows
+   from it?
+2. "Calibrate the system": the mount calibration (a scan the PC tool
+   uses to work out the puck's mounting angles), the MKS encoder
+   calibration (motor must turn freely), or both?
+3. Where does the 12 V come from on the turning part, a battery?
+4. Stopping by button: you said press = start only, so stopping is from
+   the phone. Should the motor still stop by itself if the phone loses
+   WiFi mid-scan? (I'd say no: let the scan finish.)
