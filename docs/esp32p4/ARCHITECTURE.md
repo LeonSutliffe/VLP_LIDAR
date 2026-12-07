@@ -279,6 +279,13 @@ the stepper); code goes straight onto main.
 WS2812 ring. **Holding the button 1.5 s releases a stall**; a short press
 still starts a scan. See WIRING.md.
 
+2026-12-07: **Advanced settings** on the phone page (Settings → Advanced:
+motor driver): working current (max 3000 mA), holding current %, microstep,
+microstep interpolation, work mode (SR_OPEN / SR_CLOSE / SR_vFOC),
+overcurrent protection (all saved in the MKS driver itself), plus the
+scanner's own acceleration and spin direction (saved on the P4). Only while
+idle; only changed values are written.
+
 ## Code as built (first version, 2026-12-06)
 
 The firmware is one ESP-IDF component (`firmware/vlp_head/main/`) rather than

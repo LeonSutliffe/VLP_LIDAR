@@ -58,6 +58,33 @@
     <details>
       <summary>Settings</summary>
       <button class="alt" onclick="show(true)">Encoder calibration...</button>
+      <details id="adv" ontoggle="if (this.open) readDriver()" style="margin-top:12px">
+        <summary>Advanced: motor driver</summary>
+        <p class="warn" style="font-size:13px">Saved in the MKS driver itself. Too much current overheats the motor
+           and driver; start low and feel the motor after a long scan. Changing microstep or work mode changes
+           how RPM is sent, which the scanner handles.</p>
+        <label>Working current (mA, max <span id="maxma">3000</span>)</label><input id="current_ma" type="number" step="50" min="0">
+        <label>Holding current (% of working, 10-90; open/closed loop modes only)</label><input id="hold_pct" type="number" step="10" min="10" max="90">
+        <div class="row">
+          <div><label>Microstep</label><input id="microstep" type="number" min="1" max="256"></div>
+          <div><label>Work mode</label>
+            <select id="work_mode" style="width:100%;padding:10px;border-radius:8px;background:#0f1115;color:var(--fg);border:1px solid #333">
+              <option value="3">SR_OPEN</option><option value="4">SR_CLOSE</option><option value="5">SR_vFOC</option>
+            </select></div>
+        </div>
+        <label><input id="interpolation" type="checkbox" style="width:auto"> Microstep interpolation</label>
+        <label><input id="overcurrent" type="checkbox" style="width:auto"> Overcurrent protection</label>
+        <div class="row">
+          <div><label>Acceleration (0 = instant, higher = gentler)</label><input id="acc" type="number" min="0" max="255"></div>
+          <div><label>Spin direction</label>
+            <select id="direction" style="width:100%;padding:10px;border-radius:8px;background:#0f1115;color:var(--fg);border:1px solid #333">
+              <option value="0">Forward</option><option value="1">Reverse</option>
+            </select></div>
+        </div>
+        <button class="alt" onclick="readDriver()">Read from driver</button>
+        <button class="stop" onclick="writeDriver()">Apply to driver</button>
+        <div id="advmsg" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
+      </details>
       <label>Home WiFi name (optional)</label><input id="wifi_ssid">
       <label>Home WiFi password</label><input id="wifi_pass" type="password">
       <button class="alt" onclick="saveWifi()">Save WiFi</button>
@@ -120,6 +147,25 @@ async function refresh() {
       if (!s.clock_set) post('time', {epoch_ms: Date.now() - new Date().getTimezoneOffset() * 60000});
     }
   } catch (e) { $('status').textContent = 'Not connected'; }
+}
+async function readDriver() {
+  $('advmsg').textContent = 'Reading...';
+  const d = await (await fetch('/api/driver')).json();
+  $('maxma').textContent = d.max_current_ma;
+  $('acc').value = d.acc; $('direction').value = d.direction;
+  if (!d.ok) { $('advmsg').textContent = d.message; return; }
+  for (const k of ['current_ma','hold_pct','microstep','work_mode']) $(k).value = d[k];
+  $('interpolation').checked = d.interpolation; $('overcurrent').checked = d.overcurrent;
+  $('advmsg').textContent = 'Read from driver';
+}
+async function writeDriver() {
+  const b = {current_ma:parseInt($('current_ma').value), hold_pct:parseInt($('hold_pct').value),
+             microstep:parseInt($('microstep').value), work_mode:parseInt($('work_mode').value),
+             interpolation:$('interpolation').checked, overcurrent:$('overcurrent').checked,
+             acc:parseInt($('acc').value), direction:parseInt($('direction').value)};
+  $('advmsg').textContent = 'Writing...';
+  const r = await post('driver', b);
+  $('advmsg').textContent = r.message || (r.ok ? 'Saved' : 'Failed');
 }
 refresh(); setInterval(refresh, 1000);
 </script>

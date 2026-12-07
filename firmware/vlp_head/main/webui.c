@@ -159,6 +159,60 @@ static esp_err_t h_settings(httpd_req_t *r)
                                     : "RPM must be 0.125-20, duration 5-3600 s");
 }
 
+static esp_err_t h_driver_get(httpd_req_t *r)
+{
+    mks_config_t m;
+    esp_err_t err = scan_driver_read(&m);
+    vlp_settings_t c;
+    settings_get(&c);
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", err == ESP_OK);
+    if (err == ESP_OK) {
+        cJSON_AddNumberToObject(j, "work_mode", m.work_mode);
+        cJSON_AddNumberToObject(j, "current_ma", m.current_ma);
+        cJSON_AddNumberToObject(j, "hold_pct", m.hold_pct);
+        cJSON_AddNumberToObject(j, "microstep", m.microstep);
+        cJSON_AddBoolToObject(j, "interpolation", m.interpolation);
+        cJSON_AddBoolToObject(j, "overcurrent", m.overcurrent);
+    } else {
+        cJSON_AddStringToObject(j, "message", err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Motor driver not answering");
+    }
+    cJSON_AddNumberToObject(j, "max_current_ma", MKS_MAX_CURRENT_MA);
+    cJSON_AddNumberToObject(j, "direction", c.direction);
+    cJSON_AddNumberToObject(j, "acc", c.acc);
+    return send_json(r, j);
+}
+
+static esp_err_t h_driver_post(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    if (!j) return ok(r, ESP_ERR_INVALID_ARG, "bad request");
+    cJSON *v;
+    // Scanner-side settings (kept on the P4).
+    vlp_settings_t c;
+    settings_get(&c);
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "direction"))) c.direction = v->valueint ? 1 : 0;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "acc")) && v->valueint >= 0 && v->valueint <= 255) c.acc = v->valueint;
+    settings_set(&c);
+    // Driver-side settings (kept in the MKS).
+    mks_config_t m;
+    if (scan_driver_read(&m) != ESP_OK) {
+        cJSON_Delete(j);
+        return ok(r, ESP_FAIL, "Motor driver not answering (or scanning)");
+    }
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "work_mode"))) m.work_mode = v->valueint;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "current_ma"))) m.current_ma = v->valueint;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "hold_pct"))) m.hold_pct = v->valueint;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "microstep"))) m.microstep = v->valueint;
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "interpolation"))) m.interpolation = cJSON_IsTrue(v);
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "overcurrent"))) m.overcurrent = cJSON_IsTrue(v);
+    cJSON_Delete(j);
+    char msg[160];
+    esp_err_t err = scan_driver_write(&m, msg, sizeof(msg));
+    if (err == ESP_ERR_INVALID_ARG) snprintf(msg, sizeof(msg), "Out of range: current 0-%d mA, holding 10-90%%, microstep 1-256", MKS_MAX_CURRENT_MA);
+    return ok(r, err, msg);
+}
+
 static esp_err_t h_time(httpd_req_t *r)
 {
     cJSON *j = read_body(r);
@@ -188,7 +242,7 @@ esp_err_t webui_init(void)
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(err));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 12;
+    cfg.max_uri_handlers = 14;
     cfg.core_id = 0;
     httpd_handle_t srv;
     if ((err = httpd_start(&srv, &cfg)) != ESP_OK) return err;
@@ -201,6 +255,8 @@ esp_err_t webui_init(void)
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
         {.uri = "/api/calibrate", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START_CALIBRATION},
         {.uri = "/api/release_stall", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_RELEASE_STALL},
+        {.uri = "/api/driver", .method = HTTP_GET, .handler = h_driver_get},
+        {.uri = "/api/driver", .method = HTTP_POST, .handler = h_driver_post},
         {.uri = "/api/encoder_calibration", .method = HTTP_POST, .handler = h_cmd,
          .user_ctx = (void *)CMD_ENCODER_CALIBRATION},
     };

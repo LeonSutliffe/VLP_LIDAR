@@ -51,6 +51,20 @@ esp_err_t mks_set_heartbeat_ms(uint32_t ms);
 esp_err_t mks_calibrate_encoder(uint32_t timeout_ms, uint8_t *result); // 1 ok, 2 failed
 uint32_t mks_error_count(void);
 
+// Driver settings shown on the phone's advanced page. Stored in the MKS
+// driver's own flash, not on the P4.
+typedef struct {
+    int work_mode;        // 3 SR_OPEN, 4 SR_CLOSE, 5 SR_vFOC (bus modes)
+    int current_ma;       // working current
+    int hold_pct;         // holding current 10..90 % (OPEN/CLOSE modes)
+    int microstep;        // 1..256
+    bool interpolation;   // "MPlyer"
+    bool overcurrent;     // overcurrent protection
+} mks_config_t;
+#define MKS_MAX_CURRENT_MA 3000
+esp_err_t mks_read_config(mks_config_t *out);
+esp_err_t mks_write_config(const mks_config_t *cfg, const mks_config_t *old, char *msg, size_t msg_len);
+
 // ---------- VLP-16 receive over Ethernet (vlp_rx.c) ----------
 esp_err_t vlp_rx_init(void);
 uint32_t vlp_rx_packets_per_s(void);
@@ -104,6 +118,7 @@ typedef enum {
 
 typedef enum {
     CMD_START = 1, CMD_START_CALIBRATION, CMD_STOP, CMD_RELEASE_STALL, CMD_ENCODER_CALIBRATION,
+    CMD_DRIVER_READ, CMD_DRIVER_WRITE,
 } scan_cmd_t;
 
 typedef struct {
@@ -121,6 +136,10 @@ typedef struct {
 } scan_status_t;
 
 esp_err_t scan_init(void);
+// Advanced page: read/write the motor driver's settings. Only while idle;
+// blocks up to a few seconds.
+esp_err_t scan_driver_read(mks_config_t *out);
+esp_err_t scan_driver_write(const mks_config_t *cfg, char *msg, size_t msg_len);
 esp_err_t scan_command(scan_cmd_t cmd);
 void scan_get_status(scan_status_t *out);
 bool scan_calibration_stale(void);

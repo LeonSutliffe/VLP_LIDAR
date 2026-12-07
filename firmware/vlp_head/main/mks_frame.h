@@ -16,6 +16,12 @@
 #define MKS_FC_READ_VERSION    0x40
 #define MKS_FC_READ_CONFIG     0x47
 #define MKS_FC_CALIBRATE       0x80
+#define MKS_FC_SET_WORK_MODE   0x82
+#define MKS_FC_SET_CURRENT     0x83
+#define MKS_FC_SET_MICROSTEP   0x84
+#define MKS_FC_SET_OVERCURRENT 0x88
+#define MKS_FC_SET_INTERP      0x89
+#define MKS_FC_SET_HOLD        0x9B
 #define MKS_FC_HEARTBEAT       0x98
 #define MKS_FC_MOTOR_STATUS    0xF1
 #define MKS_FC_SET_ENABLE      0xF3

@@ -201,3 +201,56 @@ esp_err_t mks_calibrate_encoder(uint32_t timeout_ms, uint8_t *result)
     xSemaphoreGive(s_lock);
     return err;
 }
+
+esp_err_t mks_read_config(mks_config_t *out)
+{
+    uint8_t d[34];
+    esp_err_t err = xfer(MKS_FC_READ_CONFIG, NULL, 0, d, 34, 60, NULL, NULL);
+    if (err != ESP_OK) return err;
+    out->work_mode = d[0];
+    out->current_ma = (d[1] << 8) | d[2];
+    out->hold_pct = (d[3] + 1) * 10;      // ratio 0..8 = 10..90 %
+    out->microstep = d[4] ? d[4] : 256;
+    out->overcurrent = d[8] != 0;
+    out->interpolation = d[9] != 0;
+    return ESP_OK;
+}
+
+static esp_err_t set1(uint8_t fc, uint8_t v)
+{
+    uint8_t s;
+    esp_err_t err = simple(fc, &v, 1, &s, 100);
+    return (err == ESP_OK && s != 1) ? ESP_FAIL : err;
+}
+
+// Writes only what changed, in a safe order, and says what it did.
+esp_err_t mks_write_config(const mks_config_t *c, const mks_config_t *old, char *msg, size_t n)
+{
+    if (c->work_mode < 3 || c->work_mode > 5) return ESP_ERR_INVALID_ARG;
+    if (c->current_ma < 0 || c->current_ma > MKS_MAX_CURRENT_MA) return ESP_ERR_INVALID_ARG;
+    if (c->hold_pct < 10 || c->hold_pct > 90) return ESP_ERR_INVALID_ARG;
+    if (c->microstep < 1 || c->microstep > 256) return ESP_ERR_INVALID_ARG;
+    msg[0] = 0;
+    size_t used = 0;
+#define STEP(cond, label, call)                                                        \
+    if (cond) {                                                                        \
+        esp_err_t e = (call);                                                          \
+        used += snprintf(msg + used, used < n ? n - used : 0, "%s%s %s", used ? ", " : "", \
+                         label, e == ESP_OK ? "ok" : "FAILED");                        \
+        if (e != ESP_OK) return e;                                                     \
+    }
+    STEP(c->work_mode != old->work_mode, "work mode", set1(MKS_FC_SET_WORK_MODE, (uint8_t)c->work_mode));
+    if (c->current_ma != old->current_ma) {
+        uint8_t d[2] = {(uint8_t)(c->current_ma >> 8), (uint8_t)c->current_ma}, s;
+        esp_err_t e = simple(MKS_FC_SET_CURRENT, d, 2, &s, 100);
+        if (e == ESP_OK && s == 0) e = ESP_FAIL;
+        STEP(true, "current", e);
+    }
+    STEP(c->hold_pct != old->hold_pct, "holding current", set1(MKS_FC_SET_HOLD, (uint8_t)(c->hold_pct / 10 - 1)));
+    STEP(c->microstep != old->microstep, "microstep", set1(MKS_FC_SET_MICROSTEP, (uint8_t)(c->microstep % 256)));
+    STEP(c->interpolation != old->interpolation, "interpolation", set1(MKS_FC_SET_INTERP, c->interpolation));
+    STEP(c->overcurrent != old->overcurrent, "overcurrent protection", set1(MKS_FC_SET_OVERCURRENT, c->overcurrent));
+#undef STEP
+    if (!used) snprintf(msg, n, "nothing changed");
+    return ESP_OK;
+}

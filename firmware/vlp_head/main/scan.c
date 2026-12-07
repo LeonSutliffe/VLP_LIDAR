@@ -36,6 +36,12 @@ static scan_status_t s_st;
 static int s_microstep = 0;
 static cJSON *s_mount;      // contents of CALIBRATION_FILE, copied into each header
 
+// Advanced page requests, handed to the scan task (the only motor user).
+static SemaphoreHandle_t s_drv_done;
+static mks_config_t s_drv_cfg;
+static esp_err_t s_drv_err;
+static char s_drv_msg[160];
+
 // Per-scan bookkeeping.
 static struct {
     vlp_settings_t cfg;
@@ -69,6 +75,30 @@ void scan_get_status(scan_status_t *out)
 esp_err_t scan_command(scan_cmd_t cmd)
 {
     return xQueueSend(s_cmds, &cmd, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+static esp_err_t driver_request(scan_cmd_t cmd)
+{
+    xSemaphoreTake(s_drv_done, 0);
+    if (scan_command(cmd) != ESP_OK) return ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(s_drv_done, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    return s_drv_err;
+}
+
+esp_err_t scan_driver_read(mks_config_t *out)
+{
+    esp_err_t err = driver_request(CMD_DRIVER_READ);
+    if (err == ESP_OK) *out = s_drv_cfg;
+    return err;
+}
+
+esp_err_t scan_driver_write(const mks_config_t *cfg, char *msg, size_t msg_len)
+{
+    s_drv_cfg = *cfg;
+    s_drv_msg[0] = 0;
+    esp_err_t err = driver_request(CMD_DRIVER_WRITE);
+    snprintf(msg, msg_len, "%s", s_drv_msg[0] ? s_drv_msg : (err == ESP_OK ? "Saved" : esp_err_to_name(err)));
+    return err;
 }
 
 bool scan_calibration_stale(void)
@@ -426,6 +456,26 @@ static void scan_task(void *arg)
             case CMD_ENCODER_CALIBRATION:
                 if (!busy) run_encoder_calibration();
                 break;
+            case CMD_DRIVER_READ:
+            case CMD_DRIVER_WRITE:
+                if (busy) {
+                    s_drv_err = ESP_ERR_INVALID_STATE;
+                    snprintf(s_drv_msg, sizeof(s_drv_msg), "Not while scanning");
+                } else {
+                    mks_config_t cur;
+                    s_drv_err = mks_read_config(&cur);
+                    if (s_drv_err != ESP_OK) {
+                        snprintf(s_drv_msg, sizeof(s_drv_msg), "Motor driver not answering");
+                    } else if (cmd == CMD_DRIVER_READ) {
+                        s_drv_cfg = cur;
+                    } else {
+                        s_drv_err = mks_write_config(&s_drv_cfg, &cur, s_drv_msg, sizeof(s_drv_msg));
+                        s_microstep = 0;   // re-read before the next scan
+                        if (mks_read_config(&cur) == ESP_OK) s_drv_cfg = cur;
+                    }
+                }
+                xSemaphoreGive(s_drv_done);
+                break;
             }
             st = s_st.state;
         }
@@ -532,6 +582,7 @@ esp_err_t scan_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
     s_cmds = xQueueCreate(8, sizeof(scan_cmd_t));
+    s_drv_done = xSemaphoreCreateBinary();
     s_st.state = SCAN_IDLE;
     snprintf(s_st.message, sizeof(s_st.message), "Ready");
     esp_err_t err = mks_init();
