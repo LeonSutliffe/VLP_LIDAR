@@ -68,11 +68,16 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
 ```
 
 `mount` is optional. At the start of every scan the head reads
-`/sdcard/vlp_calibration.json` (written by the PC app) and copies the JSON
+`/sdcard/vlp_calibration.json` (written by the PC app, or by the head itself
+when a calibration is accepted on the phone page) and copies the JSON
 object into the header unchanged. If the file is missing or unreadable the
 key is left out and the scan goes ahead. Fields the PC app writes:
 `mount_roll_deg`, `mount_pitch_deg`, `mount_yaw_deg`, `mount_x`, `mount_y`,
 `mount_z`, `calibrated_at` (ISO time), `source_scan`, `solver_version`.
+A phone calibration writes the same fields plus `solved_on: "phone"` and the
+solver's quality numbers (`plane_rms_before_mm`, `plane_rms_after_mm`,
+`start_roll_deg`, `start_pitch_deg`, `points_used`, `planes_used`). x/y/z
+and yaw are carried over from the scan's own `mount` (zeros if it had none).
 
 When `calibrated_at` differs from the value the head last saw, the head
 resets its "scans since calibration" count (staleness: 25 scans or 2 days).
@@ -83,6 +88,31 @@ Taking a calibration scan does not reset it by itself; the new file does.
 Totals and the completeness check: lidar packet count, gaps, degrees turned,
 RS485 errors, SD stalls, battery at end, and a `result` of `ok`, `warn` or
 `fail` with reasons. The same object is written to `scan.json`.
+
+## Calibration download (phone page)
+
+`GET /api/calibration/data` streams a thinned copy of the last calibration
+scan since boot, so the phone can solve roll and pitch
+(`firmware/vlp_head/main/calstream.h` writes it, `main/calib.js` reads it).
+Little-endian:
+
+- 8 bytes: `VLPC`, u8 version (1), 3 zero bytes
+- then records: u8 type, u8 0, u16 body length, body
+  - type 1: the scan's HEADER JSON, as recorded
+  - type 2: f64 encoder count at the packet's arrival (interpolated
+    between the encoder samples either side), then the 1206-byte VLP data
+    packet. Only every `step`th data packet is sent; packets outside the
+    encoder samples' time span are left out, as on the PC.
+  - type 3 (last): u32 packets sent, u32 packets seen, u32 step, u32 dropped
+
+The head picks `step` so about 1200 packets go out (~1.5 MB);
+`?max_packets=N` changes that. A stream without the type 3 record was cut
+short. Using the arrival time instead of each firing's own time shifts every
+head angle by the same few hundredths of a degree, which is a turn about the
+base axis and does not change roll or pitch.
+
+`POST /api/calibration` with the accepted values writes
+`/sdcard/vlp_calibration.json` (new file, then swapped in) and reloads it.
 
 ## Truncated files
 

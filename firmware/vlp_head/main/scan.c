@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -28,13 +29,15 @@ static const char *TAG = "scan";
 #define PRE_ROLL_US 300000LL
 #define MAX_CONSECUTIVE_ERRORS 20
 #define HEARTBEAT_MS 1000
-#define CALIBRATION_FILE "/sdcard/vlp_calibration.json"   // written by the PC app
+#define CALIBRATION_FILE "/sdcard/vlp_calibration.json"   // written by the PC app or the phone page
 
 static QueueHandle_t s_cmds;
 static SemaphoreHandle_t s_lock;
 static scan_status_t s_st;
 static int s_microstep = 0;
 static cJSON *s_mount;      // contents of CALIBRATION_FILE, copied into each header
+static char s_cal_dir[112]; // last calibration scan since boot (phone download)
+static uint32_t s_cal_packets;
 
 // Advanced page requests, handed to the scan task (the only motor user).
 static SemaphoreHandle_t s_drv_done;
@@ -99,6 +102,44 @@ esp_err_t scan_driver_write(const mks_config_t *cfg, char *msg, size_t msg_len)
     esp_err_t err = driver_request(CMD_DRIVER_WRITE);
     snprintf(msg, msg_len, "%s", s_drv_msg[0] ? s_drv_msg : (err == ESP_OK ? "Saved" : esp_err_to_name(err)));
     return err;
+}
+
+bool scan_last_calibration(char *dir, size_t dir_len, uint32_t *lidar_packets)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool have = s_cal_dir[0] != 0;
+    snprintf(dir, dir_len, "%s", s_cal_dir);
+    if (lidar_packets) *lidar_packets = s_cal_packets;
+    xSemaphoreGive(s_lock);
+    return have;
+}
+
+esp_err_t scan_save_calibration(const char *json)
+{
+    scan_status_t st;
+    scan_get_status(&st);
+    if (rawlog_active() || st.state == SCAN_PRECHECK || st.state == SCAN_SPINUP || st.state == SCAN_RUNNING ||
+        st.state == SCAN_SPINDOWN)
+        return ESP_ERR_INVALID_STATE;
+    if (!rawlog_sd_ok()) return ESP_ERR_NOT_FOUND;
+    // Write a new file, then swap it in, so a power cut never leaves half a
+    // file (FAT can't rename over an existing file).
+    const char *tmp = CALIBRATION_FILE ".tmp";
+    FILE *f = fopen(tmp, "w");
+    if (!f) return ESP_FAIL;
+    bool ok = fputs(json, f) >= 0;
+    ok = fflush(f) == 0 && ok;
+    fsync(fileno(f));
+    fclose(f);
+    if (!ok) {
+        unlink(tmp);
+        return ESP_FAIL;
+    }
+    unlink(CALIBRATION_FILE);
+    if (rename(tmp, CALIBRATION_FILE) != 0) return ESP_FAIL;
+    ESP_LOGI(TAG, "new calibration saved from the phone");
+    // The scan task owns s_mount; it reloads (and resets the count) there.
+    return scan_command(CMD_RELOAD_CALIBRATION);
 }
 
 bool scan_calibration_stale(void)
@@ -340,6 +381,12 @@ static void finish_scan(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snprintf(s_st.last_result, sizeof(s_st.last_result), "%s", result);
     snprintf(s_st.last_dir, sizeof(s_st.last_dir), "%s", sc.dir);
+    if (sc.calibration) {
+        rawlog_stats_t rs;
+        rawlog_get_stats(&rs);
+        snprintf(s_cal_dir, sizeof(s_cal_dir), "%s", sc.dir);
+        s_cal_packets = rs.lidar_packets;
+    }
     s_st.progress = 1.0f;
     xSemaphoreGive(s_lock);
     char msg[96];
@@ -455,6 +502,9 @@ static void scan_task(void *arg)
                 break;
             case CMD_ENCODER_CALIBRATION:
                 if (!busy) run_encoder_calibration();
+                break;
+            case CMD_RELOAD_CALIBRATION:
+                if (!busy) load_calibration_file();
                 break;
             case CMD_DRIVER_READ:
             case CMD_DRIVER_WRITE:

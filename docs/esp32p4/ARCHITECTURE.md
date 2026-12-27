@@ -190,8 +190,14 @@ Served by the P4, one self-contained HTML file. It does only this
 - set the **project name** (scan folders go under it)
 - **name** the next scan (default: date + time)
 - **calibrate** the system = run a **mount-offset calibration scan**
-  (fixed: one turn at 2 RPM = 30 s, flagged `calibration` in scan.json; the PC tool works
-  out the mount offsets from it and resets the staleness count)
+  (fixed: one turn at 2 RPM = 30 s, flagged `calibration` in scan.json). When
+  it finishes, the phone page downloads a thinned copy (about 1 in 20
+  packets, ~1.5 MB), works out roll and pitch itself (`main/calib.js`, a port
+  of the PC solver, in a Web Worker) and shows the result; **Accept** saves
+  `vlp_calibration.json` on the SD card through the head, which resets the
+  staleness count. No SD card swap. If the page is closed or the solve
+  fails, the scan is still on the card and the PC tool solves it as before
+  (2026-12-27, Leon).
 - enter **RPM** and **scan duration**
 - **release stall** (MKS 0x3D)
 - **start / stop** a scan

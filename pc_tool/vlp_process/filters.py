@@ -6,7 +6,9 @@ own spin angle, 0-360 deg) falls inside the window below are dropped.
 
 Not measured yet: both None = no cut. Once Leon measures the window, put
 the two numbers here (start -> end, going up through increasing azimuth;
-the window may wrap past 360, e.g. 330 -> 30).
+the window may wrap past 360, e.g. 330 -> 30). Put the same two numbers
+in firmware/vlp_head/main/calib.js (the phone's calibration solver);
+tests/test_calib_js.py checks they match.
 """
 
 from __future__ import annotations

@@ -26,6 +26,7 @@
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center; padding:20px; }
   .modal .card { max-width:420px; }
   .warn { color:var(--warn); }
+  #calres b { font-size:18px; }
 </style>
 </head>
 <body>
@@ -41,6 +42,16 @@
     <button id="cal" class="alt" onclick="cmd('calibrate')">Calibrate (mount offset scan, 30 s)</button>
     <button id="stall" class="alt" onclick="cmd('release_stall')">Release stall</button>
     <div id="toast"></div>
+  </div>
+
+  <div class="card" id="calcard">
+    <div style="font-weight:600">Mount calibration</div>
+    <div id="calmsg" style="color:var(--dim);font-size:14px;margin-top:4px"></div>
+    <div class="bar" id="calbar"><div id="calprog"></div></div>
+    <div id="calres" style="margin-top:8px"></div>
+    <button id="calok" onclick="calAccept()">Accept and save on the scanner</button>
+    <button id="calno" class="alt" onclick="calDiscard()">Discard</button>
+    <button id="calretry" class="alt" onclick="calSolve()">Try again</button>
   </div>
 
   <div class="card">
@@ -140,6 +151,7 @@ async function refresh() {
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
     $('stall').style.display = s.stalled ? '' : 'none';
+    calCheck(s, busy);
     $('fw').textContent = `Firmware ${s.firmware}` + (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
     if (!loaded) {
       for (const k of ['project','scan_name','rpm','duration_s','wifi_ssid']) $(k).value = s[k];
@@ -167,6 +179,104 @@ async function writeDriver() {
   const r = await post('driver', b);
   $('advmsg').textContent = r.message || (r.ok ? 'Saved' : 'Failed');
 }
+
+// ---- mount calibration, solved here on the phone (calib.js) ----
+// After a calibration scan the head sends a thinned copy of it; the solver
+// runs in a background worker; the result is saved on the scanner only when
+// accepted. The scan stays on the SD card either way, so the PC app can
+// still solve it.
+let cal = {dir: '', state: 'none', result: null};
+function calShow(state, msg) {
+  cal.state = state;
+  $('calcard').style.display = state === 'none' ? 'none' : '';
+  $('calmsg').textContent = msg || '';
+  $('calbar').style.display = state === 'working' ? '' : 'none';
+  $('calok').style.display = state === 'result' && cal.result && cal.result.success ? '' : 'none';
+  $('calno').style.display = state === 'result' || state === 'failed' ? '' : 'none';
+  $('calretry').style.display = state === 'failed' ? '' : 'none';
+  if (state !== 'result') $('calres').innerHTML = '';
+}
+function calCheck(s, busy) {
+  const d = s.last_calibration_dir || '';
+  if (!d || busy || d === localStorage.getItem('vlp_cal_handled')) return;
+  if (d !== cal.dir) { cal.dir = d; calSolve(); }
+}
+async function calSolve() {
+  calShow('working', 'Downloading the calibration scan...');
+  $('calprog').style.width = '0%';
+  let buf;
+  try {
+    const r = await fetch('/api/calibration/data');
+    if (!r.ok) throw new Error(await r.text());
+    const reader = r.body.getReader(), parts = [];
+    let got = 0;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      $('calmsg').textContent = `Downloading the calibration scan... ${(got / 1e6).toFixed(1)} MB`;
+      $('calprog').style.width = Math.min(30, got / 1.5e6 * 30) + '%';
+    }
+    buf = new Uint8Array(got);
+    let o = 0;
+    for (const p of parts) { buf.set(p, o); o += p.length; }
+  } catch (e) {
+    return calShow('failed', 'Download failed (' + e.message + '). Keep this page open and try again, or solve it with the PC app.');
+  }
+  calShow('working', 'Working out roll and pitch. Keep this page open (up to a minute)...');
+  const w = new Worker('/calib.js');
+  w.onmessage = e => {
+    const m = e.data;
+    if (m.type === 'progress') {
+      $('calprog').style.width = (30 + 70 * m.f) + '%';
+      $('calmsg').textContent = `Working out roll and pitch: ${m.t}. Keep this page open...`;
+      return;
+    }
+    w.terminate();
+    calResult(m.result);
+  };
+  w.onerror = e => { w.terminate(); calShow('failed', 'Solver error: ' + (e.message || 'unknown')); };
+  w.postMessage({buf: buf.buffer}, [buf.buffer]);
+}
+function calResult(r) {
+  cal.result = r;
+  if (!r.success) return calShow('failed', 'Could not calibrate: ' + r.error + '. The scan is still on the SD card.');
+  if (r.download && r.download.kept === 0) return calShow('failed', 'The download was empty. Try again.');
+  if (!r.download) return calShow('failed', 'The download was cut short. Try again.');
+  const doubtful = [];
+  if (r.at_search_edge) doubtful.push('the answer is at the edge of the search range');
+  if (r.plane_rms_after_mm > 30) doubtful.push('flat surfaces still look blurred');
+  if (r.planes_used < 2) doubtful.push('only one flat surface found');
+  const f = v => v.toFixed(2) + '°';
+  calShow('result', doubtful.length ? 'Looks doubtful: ' + doubtful.join(', ') + '. Check before accepting.'
+                                    : 'Looks good. Accept to use it for every scan from now on.');
+  $('calres').innerHTML =
+    `<b>Roll ${f(r.mount_roll_deg)} · Pitch ${f(r.mount_pitch_deg)}</b>` +
+    `<div style="color:var(--dim);font-size:14px;margin-top:4px">Was roll ${f(r.start_roll_deg)}, pitch ${f(r.start_pitch_deg)}` +
+    (r.start_from_default ? ' (defaults: no earlier calibration)' : '') + '.<br>' +
+    `Flat-surface spread ${r.plane_rms_after_mm.toFixed(1)} mm (was ${r.plane_rms_before_mm.toFixed(1)} mm), ` +
+    `${r.planes_used} surfaces, ${Math.round(r.points_used / 1000)}k points.</div>`;
+}
+function localIso() {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+async function calAccept() {
+  const r = cal.result;
+  const rec = Object.assign({}, r.start_mount, {
+    mount_roll_deg: r.mount_roll_deg, mount_pitch_deg: r.mount_pitch_deg, calibrated_at: localIso(),
+    source_scan: cal.dir.split('/').slice(-2).join('/'), solver_version: r.solver_version,
+    plane_rms_before_mm: r.plane_rms_before_mm, plane_rms_after_mm: r.plane_rms_after_mm,
+    start_roll_deg: r.start_roll_deg, start_pitch_deg: r.start_pitch_deg,
+    points_used: r.points_used, planes_used: r.planes_used});
+  const a = await post('calibration', rec);
+  if (!a.ok) { $('calmsg').textContent = a.message || 'Save failed'; return; }
+  localStorage.setItem('vlp_cal_handled', cal.dir);
+  calShow('saved', a.message);
+  setTimeout(() => { if (cal.state === 'saved') calShow('none'); }, 8000);
+}
+function calDiscard() { localStorage.setItem('vlp_cal_handled', cal.dir); calShow('none'); }
+calShow('none');
 refresh(); setInterval(refresh, 1000);
 </script>
 </body>

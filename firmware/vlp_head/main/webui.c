@@ -1,8 +1,11 @@
 // WiFi (own hotspot + optional home network, via the on-board ESP32-C6) and
 // the small phone page. Scanning never depends on this: if WiFi fails, the
 // button still works.
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
+#include "calstream.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -14,6 +17,8 @@
 static const char *TAG = "webui";
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
+extern const char calib_js_start[] asm("_binary_calib_js_start");
+extern const char calib_js_end[] asm("_binary_calib_js_end");
 
 static char s_sta_ip[16] = "";
 const char *webui_ip(void) { return s_sta_ip; }
@@ -71,19 +76,27 @@ static esp_err_t send_json(httpd_req_t *r, cJSON *j)
     return err;
 }
 
-static cJSON *read_body(httpd_req_t *r)
+static cJSON *read_body_max(httpd_req_t *r, size_t max)
 {
-    char buf[512];
-    int len = r->content_len < (int)sizeof(buf) - 1 ? r->content_len : (int)sizeof(buf) - 1;
-    int got = 0;
+    if (r->content_len > max) return NULL;
+    char *buf = malloc(r->content_len + 1);
+    if (!buf) return NULL;
+    int len = r->content_len, got = 0;
     while (got < len) {
         int n = httpd_req_recv(r, buf + got, len - got);
-        if (n <= 0) return NULL;
+        if (n <= 0) {
+            free(buf);
+            return NULL;
+        }
         got += n;
     }
     buf[got] = 0;
-    return cJSON_Parse(buf);
+    cJSON *j = cJSON_Parse(buf);
+    free(buf);
+    return j;
 }
+
+static cJSON *read_body(httpd_req_t *r) { return read_body_max(r, 511); }
 
 static esp_err_t ok(httpd_req_t *r, esp_err_t err, const char *msg)
 {
@@ -101,6 +114,12 @@ static esp_err_t h_index(httpd_req_t *r)
     return httpd_resp_send(r, index_html_start, index_html_end - index_html_start);
 }
 
+static esp_err_t h_calib_js(httpd_req_t *r)
+{
+    httpd_resp_set_type(r, "application/javascript");
+    return httpd_resp_send(r, calib_js_start, calib_js_end - calib_js_start);
+}
+
 static esp_err_t h_status(httpd_req_t *r)
 {
     scan_status_t st;
@@ -114,6 +133,9 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(j, "not_ready", st.not_ready_reason);
     cJSON_AddStringToObject(j, "last_result", st.last_result);
     cJSON_AddStringToObject(j, "last_dir", st.last_dir);
+    char cal_dir[112];
+    scan_last_calibration(cal_dir, sizeof(cal_dir), NULL);
+    cJSON_AddStringToObject(j, "last_calibration_dir", cal_dir);
     cJSON_AddNumberToObject(j, "progress", st.progress);
     cJSON_AddNumberToObject(j, "head_deg", st.head_deg);
     cJSON_AddBoolToObject(j, "stalled", st.stalled);
@@ -234,6 +256,163 @@ static esp_err_t h_cmd(httpd_req_t *r)
     return ok(r, scan_command(cmd), NULL);
 }
 
+// ---------- mount calibration on the phone ----------
+// GET /api/calibration/data?max_packets=N: a thinned copy of the last
+// calibration scan (calstream.h), which the page's solver (calib.js) reads.
+// POST /api/calibration: the result the person accepted, saved as
+// /sdcard/vlp_calibration.json exactly as the PC app would write it.
+#define CAL_TARGET_PACKETS 1200   // ~1.5 MB, ~450k points: plenty for the solver
+#define CAL_CHUNK (16 * 1024)
+
+typedef struct {
+    httpd_req_t *req;
+    uint8_t *buf;
+    size_t used;
+} chunk_out_t;
+
+static int chunk_emit(void *ctx, const void *data, size_t len)
+{
+    chunk_out_t *o = ctx;
+    const uint8_t *p = data;
+    while (len) {
+        size_t n = CAL_CHUNK - o->used < len ? CAL_CHUNK - o->used : len;
+        memcpy(o->buf + o->used, p, n);
+        o->used += n;
+        p += n;
+        len -= n;
+        if (o->used == CAL_CHUNK) {
+            if (httpd_resp_send_chunk(o->req, (const char *)o->buf, o->used) != ESP_OK) return 2;
+            o->used = 0;
+        }
+    }
+    return 0;
+}
+
+// A scan starting mid-download wins: the SD card is needed for recording.
+static bool scan_started(void) { return rawlog_active(); }
+
+static esp_err_t h_cal_data(httpd_req_t *r)
+{
+    static volatile bool s_busy;
+    char dir[112];
+    uint32_t packets = 0;
+    if (!scan_last_calibration(dir, sizeof(dir), &packets)) {
+        httpd_resp_set_status(r, "404 Not Found");
+        return httpd_resp_sendstr(r, "No calibration scan since the scanner started");
+    }
+    if (rawlog_active() || s_busy) {
+        httpd_resp_set_status(r, "409 Conflict");
+        return httpd_resp_sendstr(r, "Busy scanning");
+    }
+    uint32_t target = CAL_TARGET_PACKETS;
+    char q[48], v[12];
+    if (httpd_req_get_url_query_str(r, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "max_packets", v, sizeof(v)) == ESP_OK) {
+        int t = atoi(v);
+        if (t >= 100 && t <= 20000) target = t;
+    }
+    uint32_t step = packets ? (packets + target - 1) / target : 20;
+    if (step < 1) step = 1;
+
+    char path[160];
+    snprintf(path, sizeof(path), "%s/scan.pcap", dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        httpd_resp_set_status(r, "404 Not Found");
+        return httpd_resp_sendstr(r, "Calibration scan file not found");
+    }
+    s_busy = true;
+    uint8_t *frame = malloc(16384);
+    cals_pending_t *pend = malloc(sizeof(cals_pending_t) * CALS_PENDING);
+    uint8_t *iobuf = malloc(32 * 1024);
+    chunk_out_t o = {.req = r, .buf = malloc(CAL_CHUNK)};
+    int rc = -3;
+    if (frame && pend && iobuf && o.buf) {
+        setvbuf(f, (char *)iobuf, _IOFBF, 32 * 1024);
+        httpd_resp_set_type(r, "application/octet-stream");
+        httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+        rc = cals_run(f, step, chunk_emit, &o, frame, 16384, pend, scan_started);
+        if (rc == 0 && o.used) rc = httpd_resp_send_chunk(r, (const char *)o.buf, o.used) == ESP_OK ? 0 : 2;
+        if (rc != 2) httpd_resp_send_chunk(r, NULL, 0);   // a short stream tells the page it failed
+    }
+    fclose(f);
+    free(frame);
+    free(pend);
+    free(iobuf);
+    free(o.buf);
+    s_busy = false;
+    if (rc == -3) {
+        httpd_resp_set_status(r, "500 Internal Server Error");
+        return httpd_resp_sendstr(r, "Out of memory");
+    }
+    ESP_LOGI(TAG, "calibration download from %s, every %u packets: %s", dir, (unsigned)step, rc ? "stopped" : "done");
+    return ESP_OK;
+}
+
+static bool num_in(cJSON *j, const char *k, double lo, double hi, double *out)
+{
+    cJSON *v = cJSON_GetObjectItem(j, k);
+    if (!cJSON_IsNumber(v) || v->valuedouble < lo || v->valuedouble > hi) return false;
+    *out = v->valuedouble;
+    return true;
+}
+
+// calibrated_at must be "YYYY-MM-DDTHH:MM:SS" (local time, no zone), the
+// form the PC app writes and scan.c parses.
+static bool iso_ok(const char *s)
+{
+    if (!s || strlen(s) != 19) return false;
+    for (int i = 0; i < 19; i++) {
+        char c = s[i];
+        bool want_digit = !(i == 4 || i == 7 || i == 10 || i == 13 || i == 16);
+        if (want_digit ? (c < '0' || c > '9') : (c != (i == 10 ? 'T' : (i < 10 ? '-' : ':')))) return false;
+    }
+    return true;
+}
+
+static esp_err_t h_cal_save(httpd_req_t *r)
+{
+    cJSON *j = read_body_max(r, 4096);
+    if (!j) return ok(r, ESP_ERR_INVALID_ARG, "bad request");
+    static const char *keys[] = {"mount_x", "mount_y", "mount_z", "mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg"};
+    cJSON *rec = cJSON_CreateObject();
+    bool good = true;
+    for (int i = 0; i < 6; i++) {
+        double v;
+        if (!num_in(j, keys[i], i < 3 ? -1.0 : -720.0, i < 3 ? 1.0 : 720.0, &v)) good = false;
+        else cJSON_AddNumberToObject(rec, keys[i], v);
+    }
+    cJSON *at = cJSON_GetObjectItem(j, "calibrated_at");
+    if (!cJSON_IsString(at) || !iso_ok(at->valuestring)) good = false;
+    if (!good) {
+        cJSON_Delete(j);
+        cJSON_Delete(rec);
+        return ok(r, ESP_ERR_INVALID_ARG, "Calibration values missing or out of range");
+    }
+    cJSON_AddStringToObject(rec, "calibrated_at", at->valuestring);
+    // Optional notes from the solver, kept for the record.
+    static const char *strs[] = {"source_scan", "solver_version"};
+    for (int i = 0; i < 2; i++) {
+        cJSON *v = cJSON_GetObjectItem(j, strs[i]);
+        if (cJSON_IsString(v) && strlen(v->valuestring) < 96) cJSON_AddStringToObject(rec, strs[i], v->valuestring);
+    }
+    static const char *nums[] = {"plane_rms_before_mm", "plane_rms_after_mm", "start_roll_deg", "start_pitch_deg",
+                                 "points_used", "planes_used"};
+    for (int i = 0; i < 6; i++) {
+        double v;
+        if (num_in(j, nums[i], -1e9, 1e9, &v)) cJSON_AddNumberToObject(rec, nums[i], v);
+    }
+    cJSON_AddStringToObject(rec, "solved_on", "phone");
+    cJSON_Delete(j);
+    char *text = cJSON_Print(rec);
+    cJSON_Delete(rec);
+    esp_err_t err = text ? scan_save_calibration(text) : ESP_ERR_NO_MEM;
+    free(text);
+    return ok(r, err, err == ESP_OK ? "Calibration saved on the scanner"
+                     : err == ESP_ERR_INVALID_STATE ? "Not while scanning"
+                     : err == ESP_ERR_NOT_FOUND ? "No SD card" : "Could not write the SD card");
+}
+
 esp_err_t webui_init(void)
 {
     vlp_settings_t c;
@@ -242,12 +421,15 @@ esp_err_t webui_init(void)
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(err));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 14;
+    cfg.max_uri_handlers = 16;
     cfg.core_id = 0;
     httpd_handle_t srv;
     if ((err = httpd_start(&srv, &cfg)) != ESP_OK) return err;
     const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = h_index},
+        {.uri = "/calib.js", .method = HTTP_GET, .handler = h_calib_js},
+        {.uri = "/api/calibration/data", .method = HTTP_GET, .handler = h_cal_data},
+        {.uri = "/api/calibration", .method = HTTP_POST, .handler = h_cal_save},
         {.uri = "/api/status", .method = HTTP_GET, .handler = h_status},
         {.uri = "/api/settings", .method = HTTP_POST, .handler = h_settings},
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},

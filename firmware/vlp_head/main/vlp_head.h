@@ -118,7 +118,7 @@ typedef enum {
 
 typedef enum {
     CMD_START = 1, CMD_START_CALIBRATION, CMD_STOP, CMD_RELEASE_STALL, CMD_ENCODER_CALIBRATION,
-    CMD_DRIVER_READ, CMD_DRIVER_WRITE,
+    CMD_DRIVER_READ, CMD_DRIVER_WRITE, CMD_RELOAD_CALIBRATION,
 } scan_cmd_t;
 
 typedef struct {
@@ -143,6 +143,12 @@ esp_err_t scan_driver_write(const mks_config_t *cfg, char *msg, size_t msg_len);
 esp_err_t scan_command(scan_cmd_t cmd);
 void scan_get_status(scan_status_t *out);
 bool scan_calibration_stale(void);
+// The last mount calibration scan since boot (folder + lidar packet count),
+// for the phone's calibration download. false if none yet.
+bool scan_last_calibration(char *dir, size_t dir_len, uint32_t *lidar_packets);
+// Saves a new /sdcard/vlp_calibration.json (the phone's result) and loads it
+// as if the PC app had written it. Refused while a scan is running.
+esp_err_t scan_save_calibration(const char *json);
 
 // ---------- button, indicator, battery (io.c) ----------
 esp_err_t io_init(void);
