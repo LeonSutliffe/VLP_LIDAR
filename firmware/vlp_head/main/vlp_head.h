@@ -23,6 +23,9 @@ typedef struct {
     uint32_t scan_counter;
     char wifi_ssid[33];
     char wifi_pass[65];
+    char sta_ip[16];           // home WiFi static address; "" = DHCP
+    char sta_gw[16];           // "" = same network, .1
+    char sta_mask[16];         // "" = 255.255.255.0
     char ap_pass[65];
 } vlp_settings_t;
 

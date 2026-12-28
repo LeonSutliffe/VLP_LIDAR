@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "lwip/ip4_addr.h"
 #include "sdkconfig.h"
 #include "vlp_head.h"
 
@@ -38,8 +39,30 @@ static const asset_t a_icon_png = {"image/png", icon_png_start, icon_png_end};
 static char s_sta_ip[16] = "";
 const char *webui_ip(void) { return s_sta_ip; }
 
+static esp_netif_t *s_sta_if;
+static esp_netif_ip_info_t s_static;   // ip 0 = DHCP
+
+// Same order as Espressif's static_ip example: stop DHCP and set the address
+// once the link is up; esp_netif then posts IP_EVENT_STA_GOT_IP.
+static void apply_static_ip(void)
+{
+    esp_netif_dhcpc_stop(s_sta_if);
+    if (esp_netif_set_ip_info(s_sta_if, &s_static) != ESP_OK) {
+        ESP_LOGW(TAG, "could not set static IP");
+        return;
+    }
+    esp_netif_dns_info_t dns = {0};
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    dns.ip.u_addr.ip4.addr = s_static.gw.addr;
+    esp_netif_set_dns_info(s_sta_if, ESP_NETIF_DNS_MAIN, &dns);
+}
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED && s_static.ip.addr) {
+        apply_static_ip();
+        return;
+    }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_sta_ip[0] = 0;
         esp_wifi_connect();
@@ -50,10 +73,61 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+// Home WiFi static address. Blank IP = DHCP; blank gateway = x.x.x.1 on the
+// same network; blank mask = 255.255.255.0. Returns NULL if usable, else why
+// not. The address must stay off the lidar Ethernet network and the hotspot
+// network, or replies to the lidar or the phone would go out the wrong way.
+static const char *static_ip_check(const char *ip_s, const char *gw_s, const char *mask_s,
+                                   esp_netif_ip_info_t *out)
+{
+    esp_netif_ip_info_t i = {0};
+    ip4_addr_t a;
+    if (!ip4addr_aton(ip_s, &a) || a.addr == 0) return "Static IP is not a valid address";
+    i.ip.addr = a.addr;
+    if (mask_s[0]) {
+        if (!ip4addr_aton(mask_s, &a)) return "Subnet mask is not valid";
+        uint32_t m = lwip_ntohl(a.addr);
+        if (m == 0 || (~m & (~m + 1)) != 0) return "Subnet mask is not valid";
+        i.netmask.addr = a.addr;
+    } else {
+        i.netmask.addr = lwip_htonl(0xFFFFFF00u);
+    }
+    uint32_t ip = lwip_ntohl(i.ip.addr), m = lwip_ntohl(i.netmask.addr);
+    if ((ip & ~m) == 0 || (ip & ~m) == ~m) return "Static IP can't be the network or broadcast address";
+    if (gw_s[0]) {
+        if (!ip4addr_aton(gw_s, &a)) return "Gateway is not a valid address";
+        i.gw.addr = a.addr;
+    } else {
+        i.gw.addr = lwip_htonl((ip & m) | 1);
+    }
+    uint32_t gw = lwip_ntohl(i.gw.addr);
+    if ((gw & m) != (ip & m)) return "Gateway must be on the same network as the static IP";
+    if (gw == ip) return "Gateway can't be the scanner's own address";
+    uint32_t eth = lwip_ntohl(ipaddr_addr(CONFIG_VLP_ETH_IP));
+    uint32_t ap = lwip_ntohl(ipaddr_addr("192.168.4.1"));
+    // Clash if either network contains the other's addresses.
+    if ((eth & m) == (ip & m) || (ip & 0xFFFFFF00u) == (eth & 0xFFFFFF00u))
+        return "Static IP clashes with the lidar network (" CONFIG_VLP_ETH_IP ")";
+    if ((ap & m) == (ip & m) || (ip & 0xFFFFFF00u) == (ap & 0xFFFFFF00u))
+        return "Static IP clashes with the scanner hotspot (192.168.4.x)";
+    if (out) *out = i;
+    return NULL;
+}
+
 static esp_err_t wifi_start(const vlp_settings_t *c)
 {
     esp_netif_create_default_wifi_ap();
-    esp_netif_create_default_wifi_sta();
+    s_sta_if = esp_netif_create_default_wifi_sta();
+    if (c->wifi_ssid[0] && c->sta_ip[0]) {
+        const char *why = static_ip_check(c->sta_ip, c->sta_gw, c->sta_mask, &s_static);
+        if (why) {
+            memset(&s_static, 0, sizeof(s_static));
+            ESP_LOGW(TAG, "home WiFi static IP ignored (%s), using DHCP", why);
+        } else {
+            ESP_LOGI(TAG, "home WiFi static " IPSTR " gw " IPSTR " mask " IPSTR, IP2STR(&s_static.ip),
+                     IP2STR(&s_static.gw), IP2STR(&s_static.netmask));
+        }
+    }
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t err = esp_wifi_init(&cfg);
     if (err != ESP_OK) return err;
@@ -174,6 +248,9 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(j, "rpm", c.rpm);
     cJSON_AddNumberToObject(j, "duration_s", c.duration_s);
     cJSON_AddStringToObject(j, "wifi_ssid", c.wifi_ssid);
+    cJSON_AddStringToObject(j, "sta_ip", c.sta_ip);
+    cJSON_AddStringToObject(j, "sta_gw", c.sta_gw);
+    cJSON_AddStringToObject(j, "sta_mask", c.sta_mask);
     cJSON_AddStringToObject(j, "firmware", VLP_FW_VERSION);
     return send_json(r, j);
 }
@@ -198,7 +275,14 @@ static esp_err_t h_settings(httpd_req_t *r)
     bool wifi_changed = cJSON_GetObjectItem(j, "wifi_ssid") != NULL;
     copy_str(j, "wifi_ssid", c.wifi_ssid, sizeof(c.wifi_ssid));
     copy_str(j, "wifi_pass", c.wifi_pass, sizeof(c.wifi_pass));
+    copy_str(j, "sta_ip", c.sta_ip, sizeof(c.sta_ip));
+    copy_str(j, "sta_gw", c.sta_gw, sizeof(c.sta_gw));
+    copy_str(j, "sta_mask", c.sta_mask, sizeof(c.sta_mask));
     cJSON_Delete(j);
+    if (c.sta_ip[0]) {
+        const char *why = static_ip_check(c.sta_ip, c.sta_gw, c.sta_mask, NULL);
+        if (why) return ok(r, ESP_ERR_INVALID_ARG, why);
+    }
     esp_err_t err = settings_set(&c);
     return ok(r, err, err == ESP_OK ? (wifi_changed ? "Saved. Restart the scanner to join the new WiFi." : "Saved")
                                     : "RPM must be 0.125-20, duration 5-3600 s");

@@ -69,6 +69,9 @@ esp_err_t settings_init(void)
         if (nvs_get_u32(h, "counter", &u32) == ESP_OK) s.scan_counter = u32;
         get_str(h, "wifi_ssid", s.wifi_ssid, sizeof(s.wifi_ssid));
         get_str(h, "wifi_pass", s.wifi_pass, sizeof(s.wifi_pass));
+        get_str(h, "sta_ip", s.sta_ip, sizeof(s.sta_ip));
+        get_str(h, "sta_gw", s.sta_gw, sizeof(s.sta_gw));
+        get_str(h, "sta_mask", s.sta_mask, sizeof(s.sta_mask));
         get_str(h, "ap_pass", s.ap_pass, sizeof(s.ap_pass));
         get_str(h, "cal_at", s.cal_at, sizeof(s.cal_at));
         nvs_close(h);
@@ -107,6 +110,9 @@ esp_err_t settings_set(const vlp_settings_t *in)
         nvs_set_u32(h, "counter", s.scan_counter);
         nvs_set_str(h, "wifi_ssid", s.wifi_ssid);
         nvs_set_str(h, "wifi_pass", s.wifi_pass);
+        nvs_set_str(h, "sta_ip", s.sta_ip);
+        nvs_set_str(h, "sta_gw", s.sta_gw);
+        nvs_set_str(h, "sta_mask", s.sta_mask);
         nvs_set_str(h, "ap_pass", s.ap_pass);
         nvs_set_str(h, "cal_at", s.cal_at);
         err = nvs_commit(h);
