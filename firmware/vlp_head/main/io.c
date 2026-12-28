@@ -127,6 +127,7 @@ static void indicator_init(void)
 {
     for (int i = 0; i < 3; i++) {
         if (s_led_pins[i] < 0) continue;
+        gpio_reset_pin(s_led_pins[i]);      // plain GPIO (GPIO0/1 can carry the 32 kHz crystal)
         gpio_set_level(s_led_pins[i], 1);   // off before it becomes an output
         gpio_set_direction(s_led_pins[i], GPIO_MODE_OUTPUT);
     }

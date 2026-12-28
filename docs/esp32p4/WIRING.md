@@ -18,25 +18,52 @@ in `idf.py menuconfig` (VLP_LIDAR menu), not in the code.
 | 14–19 | ESP32-C6 WiFi link (SDIO) |
 | 54 | ESP32-C6 reset |
 | 7, 8 | I2C to the audio codec |
-| 9–13, 53 | Audio codec I2S and amplifier enable |
-| 0, 35–38 | Boot strapping pins: avoid |
+| 9–13 | Audio codec I2S |
+| 53 | Speaker amplifier enable, through R71 (0 Ω) and a 10 kΩ pull-down: **we take this pin for the battery, see below** |
+| 0, 1 | 32 kHz crystal pads (XTAL_32K). The firmware doesn't use the crystal, so these work as slow GPIO (LED, button), not for UART |
+| 34–38 | Boot strapping pins: avoid |
 | 24, 25 | USB |
 
 ## Our connections
 
-All on the P2 header unless noted.
+Everything is on the **P2 header**: the 26-pin header on the right-hand side
+when the USB-C port is at the top. Nothing goes to the left header.
 
 | Function | GPIO | Goes to | Notes |
 |---|---|---|---|
-| RS485 TX | **5** | MAX3483 DI | UART1 |
-| RS485 RX | **6** | MAX3483 RO | UART1 |
-| RS485 direction | **32** | MAX3483 DE **and** /RE tied together | Driven by the UART in hardware (RS485 half-duplex mode) |
+| RS485 TX | **2** | MAX3483 DI | UART1 |
+| RS485 RX | **3** | MAX3483 RO | UART1 |
+| RS485 direction | **6** | MAX3483 DE **and** /RE tied together | Driven by the UART in hardware (RS485 half-duplex mode) |
 | Start button | **46** | Button switch to GND | Internal pull-up, no resistor needed. Short press = start scan, hold 1.5 s = release stall |
 | Button LED red | **47** | Red cathode, direct | Low = on |
 | Button LED green | **48** | Green cathode, direct | Low = on |
-| Button LED blue | **20** | Blue cathode, direct | Low = on |
-| Battery voltage | **21** | Middle of the divider | ADC1, see below |
-| Spare | 22 | | Also ADC1 |
+| Button LED blue | **1** | Blue cathode, direct | Low = on. Crystal pad, fine for an LED |
+| Battery voltage | **53** | Middle of the divider | ADC2 channel 4. **Remove R71** first, see below |
+| 3.3 V, GND | | MAX3483 VCC/GND, LED common +, button | Several 3V3 and GND pins on the same header |
+| Spare | 0 | | Crystal pad, slow GPIO only |
+
+Still taken on this header: 45 (microSD power) and 54 (WiFi chip reset).
+
+### P2 header, row by row (from Leon's photo, USB-C at the top)
+
+| Row | Inner column (board side) | Outer column (edge side) |
+|---|---|---|
+| 1 | 5V | – |
+| 2 | GND | GND |
+| 3 | 3V3 → MAX3483 VCC, LED + | GPIO0 (spare) |
+| 4 | GND | **GPIO1 → LED blue** |
+| 5 | **GPIO3 → RS485 RX** | GND |
+| 6 | **GPIO2 → RS485 TX** | **GPIO6 → RS485 DE//RE** |
+| 7 | GPIO54 (WiFi reset, don't use) | **GPIO53 → battery divider** |
+| 8 | **GPIO47 → LED red** | **GPIO48 → LED green** |
+| 9 | **GPIO46 → button** | GND → button, MAX3483 GND |
+| 10 | GPIO45 (microSD power, don't use) | WiFi chip signal, don't use |
+| 11 | USB D+ | WiFi chip signal, don't use |
+| 12 | USB D− | WiFi chip signal, don't use |
+| 13 | GND | GND |
+
+The photo is of the WiFi-6 (C5) version; the C6 board's P2 header carries
+the same GPIOs. Check the silkscreen before soldering.
 
 ### MAX3483 module
 
@@ -50,10 +77,16 @@ All on the P2 header unless noted.
 ### Battery divider (Makita 18 V, 21.0 V full)
 
 ```
-Battery + ── 100 kΩ ──┬── GPIO21
+Battery + ── 100 kΩ ──┬── GPIO53
                       ├── 12 kΩ ── GND
                       └── 100 nF ── GND
 ```
+
+**First remove R71**, the 0 Ω link between GPIO53 and the speaker
+amplifier's enable input (near the speaker connector; check the schematic).
+With R71 fitted, the amplifier's 10 kΩ pull-down sits in parallel with the
+12 kΩ, the reading drops to about 1.1 V and the amplifier half switches on.
+We don't use the speaker, so nothing is lost.
 
 21.0 V gives about 2.25 V on the pin. 1 % resistors. The firmware's scale
 factor is `(100 + 12) / 12` and can be fine-tuned in menuconfig after
@@ -68,7 +101,7 @@ so each colour wires **straight** to its GPIO, no extra parts.
 P4 3.3 V ───── LED common + (anode)
 GPIO47 ─────── LED red   −
 GPIO48 ─────── LED green −
-GPIO20 ─────── LED blue  −
+GPIO1 ──────── LED blue  −
 GPIO46 ─────── switch ── GND
 ```
 

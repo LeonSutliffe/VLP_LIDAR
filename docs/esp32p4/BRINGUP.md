@@ -35,7 +35,7 @@ for now), `WiFi / phone page: ok`.
 
 1. Wire the MAX3483 per `WIRING.md`. Power the MKS from 12 V.
 2. Reboot: the log should say `MKS answering, microstep 128`.
-3. If not: swap A/B; check DE/RE are tied together to GPIO32; check the MKS
+3. If not: swap A/B; check DE/RE are tied together to GPIO6; check the MKS
    is in a bus (serial) work mode, address 1, 115200 baud, MB_RTU off.
    (The first ESP32 attempt failed exactly here, on a faulty board, so a
    loopback test with TX wired to RX is the fallback check.)
