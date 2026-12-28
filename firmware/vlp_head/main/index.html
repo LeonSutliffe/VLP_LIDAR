@@ -107,6 +107,20 @@
       <label>Gateway</label><input id="sta_gw" inputmode="decimal" placeholder="blank = x.x.x.1">
       <label>Subnet mask</label><input id="sta_mask" inputmode="decimal" placeholder="255.255.255.0">
       <button class="alt" onclick="saveWifi()">Save WiFi</button>
+      <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
+      <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
+      <button class="alt" onclick="saveHotspot()">Save hotspot password</button>
+      <details id="upd" style="margin-top:12px">
+        <summary>Firmware update</summary>
+        <p style="color:var(--dim);font-size:13px">Pick <b>build/vlp_head.bin</b> from a firmware build (or use the PC app's
+           Firmware tab). Settings are kept. The scanner restarts on the new firmware and goes back to the
+           old one by itself if the new one fails to start.</p>
+        <input id="fwfile" type="file" accept=".bin,application/octet-stream" style="padding:8px">
+        <div class="bar" id="updbar" style="display:none"><div id="updprog"></div></div>
+        <button class="stop" id="updbtn" onclick="installFw()">Install update</button>
+        <div id="updblock" class="warn" style="font-size:13px;margin-top:6px"></div>
+        <div id="updmsg" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
+      </details>
       <div id="fw" style="color:var(--dim);font-size:12px;margin-top:10px"></div>
     </details>
   </div>
@@ -139,6 +153,46 @@ async function save() {
   toast(r.message);
 }
 async function saveWifi() { const r = await post('settings', {wifi_ssid:$('wifi_ssid').value, wifi_pass:$('wifi_pass').value, sta_ip:$('sta_ip').value.trim(), sta_gw:$('sta_gw').value.trim(), sta_mask:$('sta_mask').value.trim()}); toast(r.message); }
+async function saveHotspot() {
+  const v = $('ap_pass').value;
+  if (!v) return toast('Type a new hotspot password first');
+  const r = await post('settings', {ap_pass: v});
+  toast(r.message); if (r.ok) $('ap_pass').value = '';
+}
+// ---- firmware update over WiFi ----
+let upd = {busy: false, from: '', waitUntil: 0, down: false};
+function installFw() {
+  const f = $('fwfile').files[0];
+  if (!f) return ($('updmsg').textContent = 'Pick the .bin file first');
+  if (!confirm(`Install ${f.name} (${(f.size / 1024).toFixed(0)} KB) and restart the scanner?`)) return;
+  upd.busy = true; $('updbtn').disabled = true; $('updbar').style.display = '';
+  $('updmsg').textContent = 'Uploading...';
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/firmware');
+  x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.upload.onprogress = e => { if (e.lengthComputable) { $('updprog').style.width = (e.loaded / e.total * 100) + '%';
+    $('updmsg').textContent = e.loaded < e.total ? `Uploading... ${(e.loaded / 1024).toFixed(0)} KB` : 'Checking and installing...'; } };
+  const fail = m => { upd.busy = false; $('updbtn').disabled = false; $('updbar').style.display = 'none'; $('updmsg').textContent = m; };
+  x.onload = () => {
+    let r = {}; try { r = JSON.parse(x.responseText); } catch (e) {}
+    if (!r.ok) return fail(r.message || 'Update failed');
+    $('updmsg').textContent = r.message + ' Wait for the page to come back (rejoin the hotspot if your phone drops it).';
+    upd.waitUntil = Date.now() + 90000; upd.down = false;
+  };
+  x.onerror = () => fail('Upload failed (connection lost). Nothing was changed unless the scanner restarts.');
+  x.send(f);
+}
+function updStatus(s) {
+  if (!upd.from) upd.from = s.build;
+  if (upd.waitUntil && (s.build !== upd.from || upd.down)) {
+    upd.waitUntil = 0; upd.busy = false; $('updbar').style.display = 'none';
+    $('updmsg').textContent = s.build !== upd.from ? `Done: now running ${s.build}` : (s.update_note || `Still running ${s.build}`);
+    upd.from = s.build;
+  }
+  $('apwarn').textContent = s.hotspot_default_pass ? 'The hotspot still uses the default password from the public code. Change it to allow firmware updates.' : '';
+  $('updblock').textContent = upd.busy ? '' : (s.update_blocked || '');
+  $('updbtn').disabled = upd.busy || !!s.update_blocked;
+}
 function turns() {
   const t = parseFloat($('rpm').value) * parseInt($('duration_s').value) / 60;
   $('turns').textContent = isFinite(t) ? (t < 1 ? `Only ${t.toFixed(2)} turns: less than a full 360°` : '') : '';
@@ -160,13 +214,22 @@ async function refresh() {
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
     $('stall').style.display = s.stalled ? '' : 'none';
     calCheck(s, busy);
-    $('fw').textContent = `Firmware ${s.firmware}` + (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
+    $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
+                          (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
+    updStatus(s);
     if (!loaded) {
       for (const k of ['project','scan_name','rpm','duration_s','wifi_ssid','sta_ip','sta_gw','sta_mask']) $(k).value = s[k];
       loaded = true; turns();
       if (!s.clock_set) post('time', {epoch_ms: Date.now() - new Date().getTimezoneOffset() * 60000});
     }
-  } catch (e) { $('status').textContent = 'Not connected'; }
+  } catch (e) {
+    $('status').textContent = 'Not connected';
+    if (upd.waitUntil) {
+      upd.down = true;
+      if (Date.now() > upd.waitUntil) { upd.waitUntil = 0; upd.busy = false; $('updbar').style.display = 'none';
+        $('updmsg').textContent = 'The scanner has not come back yet. Check the button light, rejoin its WiFi, then reload.'; }
+    }
+  }
 }
 async function readDriver() {
   $('advmsg').textContent = 'Reading...';

@@ -19,6 +19,31 @@ Hardware Settings → Chip revision, and pick the revision the log printed.
 
 Pins and options live in `idf.py menuconfig` → **VLP_LIDAR**.
 
+### WiFi firmware updates
+
+The partition table has two app slots (`partitions.csv`). Boards flashed
+before WiFi updates existed have the old single-slot table, so they need
+**one** USB flash of this firmware (`idf.py -p COMx flash`, or the PC app's
+**Build + flash**). That rewrites the bootloader, partition table and app;
+saved settings (NVS at 0x9000) stay where they were, so nothing is lost. No
+need to delete `sdkconfig`: the fall-back option switches itself on.
+
+After that, no cable:
+
+1. Phone page → Settings → change the **hotspot password** (updates stay off
+   while it is the default `vlplidar1`), restart, rejoin with the new one.
+2. Either the PC app's Firmware tab → **Build + update over WiFi** (scanner
+   address 192.168.4.1 on its hotspot, or its home WiFi address), or phone
+   page → Settings → Firmware update → pick `build/vlp_head.bin`.
+3. The scanner checks the file (must be a `vlp_head` build for this chip,
+   with a valid checksum), writes the spare slot, restarts on it. If the new
+   firmware crashes or can't start WiFi within 20 s, the next restart goes
+   back to the old one and the page says so. The status line shows the
+   running build (git commit) next to the version.
+
+Refused while a scan or encoder calibration runs; the button and phone can't
+start a scan during an update.
+
 ## 1. Board alone (nothing wired)
 
 Expect in the log: `settings: ok`, `SD card` (ok if a FAT32 card is in),

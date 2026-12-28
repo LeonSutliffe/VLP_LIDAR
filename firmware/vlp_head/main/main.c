@@ -18,6 +18,7 @@ static void step(const char *what, esp_err_t err)
 void app_main(void)
 {
     ESP_LOGI(TAG, "VLP_LIDAR head firmware %s", VLP_FW_VERSION);
+    ota_boot_check();
     step("settings", settings_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -25,5 +26,7 @@ void app_main(void)
     step("Ethernet / VLP-16", vlp_rx_init());
     step("motor driver", scan_init());
     step("button / indicator / battery", io_init());
-    step("WiFi / phone page", webui_init());
+    esp_err_t web = webui_init();
+    step("WiFi / phone page", web);
+    ota_startup_done(web == ESP_OK);
 }

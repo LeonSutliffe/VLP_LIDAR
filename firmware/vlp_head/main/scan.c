@@ -75,6 +75,16 @@ void scan_get_status(scan_status_t *out)
     xSemaphoreGive(s_lock);
 }
 
+static volatile bool s_hold;   // firmware update in progress
+void scan_hold(bool on) { s_hold = on; }
+
+bool scan_busy(void)
+{
+    scan_state_t st = s_st.state;
+    return st == SCAN_PRECHECK || st == SCAN_SPINUP || st == SCAN_RUNNING || st == SCAN_SPINDOWN ||
+           st == SCAN_ENCODER_CAL;
+}
+
 esp_err_t scan_command(scan_cmd_t cmd)
 {
     return xQueueSend(s_cmds, &cmd, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
@@ -476,7 +486,7 @@ static void scan_task(void *arg)
             switch (cmd) {
             case CMD_START:
             case CMD_START_CALIBRATION:
-                if (!busy) begin_scan(cmd == CMD_START_CALIBRATION);
+                if (!busy && !s_hold) begin_scan(cmd == CMD_START_CALIBRATION);
                 break;
             case CMD_STOP:
                 if (st == SCAN_SPINUP) {
@@ -501,7 +511,7 @@ static void scan_task(void *arg)
                 }
                 break;
             case CMD_ENCODER_CALIBRATION:
-                if (!busy) run_encoder_calibration();
+                if (!busy && !s_hold) run_encoder_calibration();
                 break;
             case CMD_RELOAD_CALIBRATION:
                 if (!busy) load_calibration_file();
@@ -610,7 +620,8 @@ static void scan_task(void *arg)
                     xSemaphoreGive(s_lock);
                 }
                 const char *why = NULL;
-                if (!rawlog_sd_ok()) why = "No SD card";
+                if (s_hold) why = "Updating firmware";
+                else if (!rawlog_sd_ok()) why = "No SD card";
                 else if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) why = "No data from the VLP-16";
                 else if (!s_st.mks_ok) why = "Motor driver not answering";
                 else if (stalled) why = "Motor stalled";

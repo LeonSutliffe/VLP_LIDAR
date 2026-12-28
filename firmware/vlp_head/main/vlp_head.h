@@ -144,6 +144,9 @@ esp_err_t scan_init(void);
 esp_err_t scan_driver_read(mks_config_t *out);
 esp_err_t scan_driver_write(const mks_config_t *cfg, char *msg, size_t msg_len);
 esp_err_t scan_command(scan_cmd_t cmd);
+// WiFi update: while held, no scan starts (button or phone).
+void scan_hold(bool on);
+bool scan_busy(void);                // a scan or encoder calibration is under way
 void scan_get_status(scan_status_t *out);
 bool scan_calibration_stale(void);
 // The last mount calibration scan since boot (folder + lidar packet count),
@@ -161,3 +164,13 @@ bool battery_present(void);
 // ---------- WiFi + phone page (webui.c) ----------
 esp_err_t webui_init(void);
 const char *webui_ip(void);
+
+// ---------- WiFi firmware update (ota.c) ----------
+struct httpd_req;
+void ota_boot_check(void);                 // at boot: notes a trial run or a failed update
+void ota_startup_done(bool web_ok);        // keeps a new firmware once WiFi + page are up
+const char *ota_build(void);               // build id of the running firmware (git describe)
+const char *ota_notice(void);              // "" or a note about updates for the phone
+bool ota_trial(void);                      // new firmware not yet confirmed good
+// Receives a firmware image as the request body, installs it and restarts.
+esp_err_t ota_receive(struct httpd_req *r, char *msg, size_t msg_len);

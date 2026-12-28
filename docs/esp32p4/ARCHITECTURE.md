@@ -210,7 +210,12 @@ Served by the P4, one self-contained HTML file. It does only this
 Plus one status line so the buttons make sense (ready / scanning / fault +
 reason). No scan list, no downloads, no settings pages: scans save straight
 to SD. Return mode (single/dual) is set on the VLP's own web page for now.
-Firmware updates go over USB-C until OTA is worth adding.
+Firmware updates go over WiFi (phone page Settings → Firmware update, or the
+PC app's Firmware tab), see BRINGUP.md "WiFi firmware updates". The flash has
+two 4 MB app slots; a new build boots on trial and the bootloader goes back to
+the old one if it crashes or never gets WiFi up within 20 s. Updates are
+refused while scanning, and until the hotspot password has been changed from
+the default (which is public in this repo).
 
 ## 6. PC tool (`pc_tool/vlp_process`, Python)
 

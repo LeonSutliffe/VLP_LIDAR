@@ -75,4 +75,12 @@ menu "VLP_LIDAR"
             default "vlplidar1"
     endmenu
 
+    # WiFi firmware updates. Hidden and always on: a symbol that is new to an
+    # existing sdkconfig takes its default, so this switches the bootloader's
+    # fall-back-to-the-old-firmware check on without deleting sdkconfig.
+    config VLP_OTA
+        bool
+        default y
+        select BOOTLOADER_APP_ROLLBACK_ENABLE
+
 endmenu

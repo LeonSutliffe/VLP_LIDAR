@@ -1,5 +1,6 @@
 """Firmware tab: pull the latest code, build + flash the ESP32-P4 head over
-USB with the installed ESP-IDF, and watch its serial log."""
+USB with the installed ESP-IDF (or send the build over WiFi), and watch its
+serial log."""
 
 from __future__ import annotations
 
@@ -7,7 +8,9 @@ import glob
 import os
 import sys
 
-from PySide6.QtCore import QObject, QProcess, QThread, Signal
+from PySide6.QtCore import QObject, QProcess, QThread, QTimer, Signal
+
+from .. import ota
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
@@ -89,6 +92,53 @@ class _Monitor(QObject):
         self._run = False
 
 
+class _WifiUpdate(QThread):
+    """Uploads a .bin to the scanner, then waits for it to come back."""
+    line = Signal(str)
+    finished_ok = Signal(bool)
+
+    def __init__(self, addr: str, path: str, parent=None):
+        super().__init__(parent)
+        self.addr, self.path = addr, path
+
+    def run(self):
+        before = ota.status(self.addr)
+        if before is None:
+            self.line.emit(f"Scanner not answering at {self.addr}. Join its WiFi (or check the address) and try again.")
+            self.finished_ok.emit(False)
+            return
+        if before.get("update_blocked"):
+            self.line.emit(f"Scanner says: {before['update_blocked']}")
+            self.finished_ok.emit(False)
+            return
+        self.line.emit(f"Scanner is running {before.get('build', '?')}. Sending {self.path} ...")
+        last = [-1]
+
+        def prog(sent, total):
+            pct = sent * 100 // total
+            if pct // 10 != last[0]:
+                last[0] = pct // 10
+                self.line.emit(f"  {pct}% ({sent // 1024} of {total // 1024} KB)")
+
+        ok, msg = ota.upload(self.addr, self.path, prog)
+        self.line.emit(("Scanner: " if ok else "Failed: ") + msg)
+        if not ok:
+            self.finished_ok.emit(False)
+            return
+        self.line.emit("Waiting for the scanner to restart (up to 90 s)...")
+        after = ota.wait_back(self.addr)
+        if after is None:
+            self.line.emit("It has not come back yet. Check the button light; the PC may need to rejoin its WiFi.")
+            self.finished_ok.emit(False)
+            return
+        if after.get("build") != before.get("build"):
+            self.line.emit(f"Done: the scanner now runs {after.get('build')}.")
+            self.finished_ok.emit(True)
+        else:
+            self.line.emit(after.get("update_note") or f"The scanner is still on {after.get('build')}.")
+            self.finished_ok.emit(False)
+
+
 class FirmwareTab(QWidget):
     _start_monitor = Signal(str, int)
     restart_requested = Signal()
@@ -126,6 +176,11 @@ class FirmwareTab(QWidget):
         pr.addWidget(b)
         pr.addStretch(1)
         g.addLayout(pr, 2, 1, 1, 2)
+        g.addWidget(QLabel("Scanner WiFi address"), 3, 0)
+        self.addr = QLineEdit(settings.get("scanner_addr") or ota.DEFAULT_ADDR)
+        self.addr.setToolTip("192.168.4.1 on the scanner's own hotspot, or its home WiFi address")
+        self.addr.editingFinished.connect(lambda: settings.set("scanner_addr", self.addr.text().strip()))
+        g.addWidget(self.addr, 3, 1)
         lay.addLayout(g)
 
         self.status = QLabel("")
@@ -139,13 +194,19 @@ class FirmwareTab(QWidget):
         self.b_flash = QPushButton("Build + flash")
         self.b_flash.setStyleSheet("font-weight: bold")
         self.b_flash.clicked.connect(lambda: self.build(flash=True))
+        self.b_wifi = QPushButton("Build + update over WiFi")
+        self.b_wifi.setToolTip("No USB cable: builds, then sends build/vlp_head.bin to the scanner over WiFi")
+        self.b_wifi.clicked.connect(lambda: self.build(flash=False, wifi=True))
+        self.b_bin = QPushButton("Send .bin over WiFi...")
+        self.b_bin.clicked.connect(self.send_bin)
+        self._wifi: _WifiUpdate | None = None
         self.b_mon = QPushButton("Monitor")
         self.b_mon.setCheckable(True)
         self.b_mon.toggled.connect(self.toggle_monitor)
         self.b_stop = QPushButton("Stop")
         self.b_stop.clicked.connect(self.stop)
         b_clear = QPushButton("Clear log")
-        for w in (self.b_pull, self.b_build, self.b_flash, self.b_mon, self.b_stop, b_clear):
+        for w in (self.b_pull, self.b_build, self.b_flash, self.b_wifi, self.b_bin, self.b_mon, self.b_stop, b_clear):
             row.addWidget(w)
         row.addStretch(1)
         lay.addLayout(row)
@@ -200,7 +261,7 @@ class FirmwareTab(QWidget):
             self.port.setCurrentIndex(i)
 
     def _busy(self, on: bool):
-        for w in (self.b_pull, self.b_build, self.b_flash):
+        for w in (self.b_pull, self.b_build, self.b_flash, self.b_wifi, self.b_bin):
             w.setEnabled(not on)
 
     def _update_status(self):
@@ -312,7 +373,7 @@ class FirmwareTab(QWidget):
         ])
 
     # ---------------------------------------------------------- build / flash
-    def build(self, flash: bool):
+    def build(self, flash: bool, wifi: bool = False):
         repo = self.repo.text().strip()
         proj = os.path.join(repo, "firmware", "vlp_head")
         if not os.path.isfile(os.path.join(proj, "CMakeLists.txt")):
@@ -339,7 +400,40 @@ class FirmwareTab(QWidget):
         else:
             step = ("idf.py", idf_args, proj, None)   # already on PATH
         self._append("Building" + (" and flashing" if flash else "") + " (first build takes a few minutes)...")
+        if wifi:
+            binp = os.path.join(proj, "build", "vlp_head.bin")
+
+            def after_build(ok, _out):
+                if ok:   # once this build step has finished tidying up
+                    QTimer.singleShot(0, lambda: self.wifi_update(binp))
+                return ok
+            step = step[:3] + (after_build,)
         self._run_steps([step])
+
+    # ---------------------------------------------------------- WiFi update
+    def send_bin(self):
+        start = os.path.join(self.repo.text().strip(), "firmware", "vlp_head", "build")
+        f, _ = QFileDialog.getOpenFileName(self, "Firmware to send", start, "Firmware (*.bin)")
+        if f:
+            self.wifi_update(f)
+
+    def wifi_update(self, path: str):
+        why = ota.check_file(path)
+        if why:
+            self._append(why)
+            return
+        addr = self.addr.text().strip() or ota.DEFAULT_ADDR
+        self.settings.set("scanner_addr", addr)
+        if QMessageBox.question(self, "Update over WiFi",
+                                f"Send {os.path.basename(path)} to the scanner at {addr} and restart it?\n\n"
+                                "Settings are kept. If the new firmware fails to start, the scanner goes "
+                                "back to the old one by itself.") != QMessageBox.Yes:
+            return
+        self._wifi = _WifiUpdate(addr, path, self)
+        self._wifi.line.connect(self._append)
+        self._wifi.finished.connect(lambda: self._busy(self.proc is not None))
+        self._busy(True)
+        self._wifi.start()
 
     # ---------------------------------------------------------- monitor
     def toggle_monitor(self, on: bool):
@@ -364,6 +458,8 @@ class FirmwareTab(QWidget):
 
     def shutdown(self):
         self._mon.stop()
+        if self._wifi is not None:
+            self._wifi.wait(5000)
         if self.proc is not None:
             self.proc.kill()
         self._mon_thread.quit()

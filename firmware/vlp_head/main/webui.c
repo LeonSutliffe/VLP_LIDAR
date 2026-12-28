@@ -217,6 +217,20 @@ static esp_err_t h_asset(httpd_req_t *r)
     return httpd_resp_send(r, a->start, a->end - a->start);
 }
 
+// The hotspot's default password is in the public repo, so anyone nearby
+// could join with it. Updates stay off until it has been changed.
+static bool hotspot_default(const vlp_settings_t *c) { return strcmp(c->ap_pass, CONFIG_VLP_AP_DEFAULT_PASS) == 0; }
+
+static const char *update_blocked(const vlp_settings_t *c, const scan_status_t *st)
+{
+    if (hotspot_default(c)) return "Change the hotspot password first (Settings, below)";
+    if (st->state == SCAN_PRECHECK || st->state == SCAN_SPINUP || st->state == SCAN_RUNNING ||
+        st->state == SCAN_SPINDOWN || st->state == SCAN_ENCODER_CAL || rawlog_active())
+        return "Not while scanning";
+    if (ota_trial()) return "Checking the new firmware; wait a few seconds";
+    return NULL;
+}
+
 static esp_err_t h_status(httpd_req_t *r)
 {
     scan_status_t st;
@@ -252,6 +266,11 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(j, "sta_gw", c.sta_gw);
     cJSON_AddStringToObject(j, "sta_mask", c.sta_mask);
     cJSON_AddStringToObject(j, "firmware", VLP_FW_VERSION);
+    cJSON_AddStringToObject(j, "build", ota_build());
+    cJSON_AddStringToObject(j, "update_note", ota_notice());
+    const char *why = update_blocked(&c, &st);
+    cJSON_AddStringToObject(j, "update_blocked", why ? why : "");
+    cJSON_AddBoolToObject(j, "hotspot_default_pass", hotspot_default(&c));
     return send_json(r, j);
 }
 
@@ -278,13 +297,29 @@ static esp_err_t h_settings(httpd_req_t *r)
     copy_str(j, "sta_ip", c.sta_ip, sizeof(c.sta_ip));
     copy_str(j, "sta_gw", c.sta_gw, sizeof(c.sta_gw));
     copy_str(j, "sta_mask", c.sta_mask, sizeof(c.sta_mask));
+    // Hotspot password: only when given (blank = keep). settings_set wants 8+.
+    char ap_pass[sizeof(c.ap_pass)] = "";
+    copy_str(j, "ap_pass", ap_pass, sizeof(ap_pass));
+    bool ap_changed = ap_pass[0] && strcmp(ap_pass, c.ap_pass) != 0;
+    if (ap_pass[0]) {
+        if (strlen(ap_pass) < 8) {
+            cJSON_Delete(j);
+            return ok(r, ESP_ERR_INVALID_ARG, "Hotspot password needs 8 or more characters");
+        }
+        if (strcmp(ap_pass, CONFIG_VLP_AP_DEFAULT_PASS) == 0) {
+            cJSON_Delete(j);
+            return ok(r, ESP_ERR_INVALID_ARG, "Pick a hotspot password other than the default");
+        }
+        memcpy(c.ap_pass, ap_pass, sizeof(c.ap_pass));
+    }
     cJSON_Delete(j);
     if (c.sta_ip[0]) {
         const char *why = static_ip_check(c.sta_ip, c.sta_gw, c.sta_mask, NULL);
         if (why) return ok(r, ESP_ERR_INVALID_ARG, why);
     }
     esp_err_t err = settings_set(&c);
-    return ok(r, err, err == ESP_OK ? (wifi_changed ? "Saved. Restart the scanner to join the new WiFi." : "Saved")
+    return ok(r, err, err == ESP_OK ? (ap_changed ? "Saved. Restart the scanner, then join the hotspot with the new password."
+                                       : wifi_changed ? "Saved. Restart the scanner to join the new WiFi." : "Saved")
                                     : "RPM must be 0.125-20, duration 5-3600 s");
 }
 
@@ -339,6 +374,17 @@ static esp_err_t h_driver_post(httpd_req_t *r)
     char msg[160];
     esp_err_t err = scan_driver_write(&m, msg, sizeof(msg));
     if (err == ESP_ERR_INVALID_ARG) snprintf(msg, sizeof(msg), "Out of range: current 0-%d mA, holding 10-90%%, microstep 1-256", MKS_MAX_CURRENT_MA);
+    return ok(r, err, msg);
+}
+
+// POST /api/firmware: the body is build/vlp_head.bin. Replies, then restarts.
+static esp_err_t h_firmware(httpd_req_t *r)
+{
+    vlp_settings_t c;
+    settings_get(&c);
+    char msg[128];
+    if (hotspot_default(&c)) return ok(r, ESP_ERR_INVALID_STATE, "Change the hotspot password first (Settings)");
+    esp_err_t err = ota_receive(r, msg, sizeof(msg));
     return ok(r, err, msg);
 }
 
@@ -524,11 +570,12 @@ esp_err_t webui_init(void)
 {
     vlp_settings_t c;
     settings_get(&c);
-    esp_err_t err = wifi_start(&c);
-    if (err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(err));
+    esp_err_t wifi_err = wifi_start(&c), err;
+    if (wifi_err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(wifi_err));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_uri_handlers = 24;
+    cfg.stack_size = 8192;   // firmware upload (ota.c) needs more than the default
     cfg.core_id = 0;
     httpd_handle_t srv;
     if ((err = httpd_start(&srv, &cfg)) != ESP_OK) return err;
@@ -542,6 +589,7 @@ esp_err_t webui_init(void)
         {.uri = "/api/calibration", .method = HTTP_POST, .handler = h_cal_save},
         {.uri = "/api/status", .method = HTTP_GET, .handler = h_status},
         {.uri = "/api/settings", .method = HTTP_POST, .handler = h_settings},
+        {.uri = "/api/firmware", .method = HTTP_POST, .handler = h_firmware},
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
@@ -553,5 +601,5 @@ esp_err_t webui_init(void)
          .user_ctx = (void *)CMD_ENCODER_CALIBRATION},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(srv, &uris[i]);
-    return ESP_OK;
+    return wifi_err;   // tells ota.c whether a new firmware got WiFi going
 }
