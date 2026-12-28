@@ -4,23 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VLP_LIDAR</title>
+<meta name="theme-color" content="#0f1115">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
-  :root { --bg:#0f1115; --card:#191c22; --fg:#e8e8ea; --dim:#9aa0a6; --acc:#3ddc84; --warn:#f5a623; --bad:#ff5c5c; }
+  :root { --bg:#0f1115; --card:#191c22; --fg:#e8e8ea; --dim:#9aa0a6; --acc:#22c55e; --blue:#3b82f6; --grad:linear-gradient(90deg,#22c55e,#2db3a0 50%,#3b82f6); --warn:#f5a623; --bad:#ff5c5c; }
   * { box-sizing: border-box; }
   body { margin:0; font:16px system-ui, sans-serif; background:var(--bg); color:var(--fg); }
   main { max-width:480px; margin:0 auto; padding:14px; }
-  h1 { font-size:20px; margin:4px 0 12px; }
+  h1 { margin:6px 0 14px; line-height:0; }
+  h1 img { height:56px; width:auto; }
   .card { background:var(--card); border-radius:12px; padding:14px; margin-bottom:12px; }
   #status { font-size:18px; font-weight:600; }
   #detail { color:var(--dim); font-size:14px; margin-top:4px; }
   .bar { height:8px; background:#2a2e36; border-radius:4px; margin-top:10px; overflow:hidden; }
-  .bar div { height:100%; width:0; background:var(--acc); }
+  .bar div { height:100%; width:0; background:var(--grad); }
   label { display:block; color:var(--dim); font-size:13px; margin:10px 0 4px; }
   input { width:100%; padding:10px; border-radius:8px; border:1px solid #333; background:#0f1115; color:var(--fg); font-size:16px; }
   .row { display:flex; gap:10px; } .row > * { flex:1; }
-  button { width:100%; padding:14px; border:0; border-radius:10px; font-size:17px; font-weight:600; margin-top:10px; color:#0f1115; background:var(--acc); }
+  button { width:100%; padding:14px; border:0; border-radius:10px; font-size:17px; font-weight:600; margin-top:10px; color:#0f1115; background:var(--grad); }
   button.stop { background:var(--bad); } button.alt { background:#2f3440; color:var(--fg); }
   button:disabled { opacity:.4; }
+  input:focus { outline:none; border-color:var(--blue); }
   details summary { color:var(--dim); cursor:pointer; }
   #toast { color:var(--dim); font-size:14px; min-height:18px; margin-top:8px; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center; padding:20px; }
@@ -31,7 +36,7 @@
 </head>
 <body>
 <main>
-  <h1>VLP_LIDAR</h1>
+  <h1><img src="/logo.svg" alt="VLP_LIDAR"></h1>
 
   <div class="card">
     <div id="status">Connecting...</div>

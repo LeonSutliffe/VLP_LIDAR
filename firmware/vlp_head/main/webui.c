@@ -19,6 +19,21 @@ extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
 extern const char calib_js_start[] asm("_binary_calib_js_start");
 extern const char calib_js_end[] asm("_binary_calib_js_end");
+// Branding, embedded straight from the repo's branding/ folder so the page
+// shows the logo on the scanner's own hotspot (no internet).
+extern const char logo_svg_start[] asm("_binary_vlp_logo_svg_start");
+extern const char logo_svg_end[] asm("_binary_vlp_logo_svg_end");
+extern const char icon_svg_start[] asm("_binary_vlp_icon_svg_start");
+extern const char icon_svg_end[] asm("_binary_vlp_icon_svg_end");
+extern const char icon_png_start[] asm("_binary_vlp_icon_256_png_start");
+extern const char icon_png_end[] asm("_binary_vlp_icon_256_png_end");
+
+typedef struct {
+    const char *type, *start, *end;
+} asset_t;
+static const asset_t a_logo = {"image/svg+xml", logo_svg_start, logo_svg_end};
+static const asset_t a_icon = {"image/svg+xml", icon_svg_start, icon_svg_end};
+static const asset_t a_icon_png = {"image/png", icon_png_start, icon_png_end};
 
 static char s_sta_ip[16] = "";
 const char *webui_ip(void) { return s_sta_ip; }
@@ -118,6 +133,14 @@ static esp_err_t h_calib_js(httpd_req_t *r)
 {
     httpd_resp_set_type(r, "application/javascript");
     return httpd_resp_send(r, calib_js_start, calib_js_end - calib_js_start);
+}
+
+static esp_err_t h_asset(httpd_req_t *r)
+{
+    const asset_t *a = r->user_ctx;
+    httpd_resp_set_type(r, a->type);
+    httpd_resp_set_hdr(r, "Cache-Control", "max-age=86400");
+    return httpd_resp_send(r, a->start, a->end - a->start);
 }
 
 static esp_err_t h_status(httpd_req_t *r)
@@ -421,13 +444,16 @@ esp_err_t webui_init(void)
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(err));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 24;
     cfg.core_id = 0;
     httpd_handle_t srv;
     if ((err = httpd_start(&srv, &cfg)) != ESP_OK) return err;
     const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = h_index},
         {.uri = "/calib.js", .method = HTTP_GET, .handler = h_calib_js},
+        {.uri = "/logo.svg", .method = HTTP_GET, .handler = h_asset, .user_ctx = (void *)&a_logo},
+        {.uri = "/icon.svg", .method = HTTP_GET, .handler = h_asset, .user_ctx = (void *)&a_icon},
+        {.uri = "/icon.png", .method = HTTP_GET, .handler = h_asset, .user_ctx = (void *)&a_icon_png},
         {.uri = "/api/calibration/data", .method = HTTP_GET, .handler = h_cal_data},
         {.uri = "/api/calibration", .method = HTTP_POST, .handler = h_cal_save},
         {.uri = "/api/status", .method = HTTP_GET, .handler = h_status},
