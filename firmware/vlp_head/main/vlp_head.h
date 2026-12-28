@@ -48,6 +48,7 @@ esp_err_t mks_set_enable(bool en);
 esp_err_t mks_run_speed(uint8_t dir, uint16_t wire_speed, uint8_t acc);
 esp_err_t mks_stop_speed(uint8_t acc);
 esp_err_t mks_set_heartbeat_ms(uint32_t ms);
+esp_err_t mks_restart(void);   // soft reboot of the driver; settings and calibration kept
 esp_err_t mks_calibrate_encoder(uint32_t timeout_ms, uint8_t *result); // 1 ok, 2 failed
 uint32_t mks_error_count(void);
 
@@ -118,7 +119,7 @@ typedef enum {
 
 typedef enum {
     CMD_START = 1, CMD_START_CALIBRATION, CMD_STOP, CMD_RELEASE_STALL, CMD_ENCODER_CALIBRATION,
-    CMD_DRIVER_READ, CMD_DRIVER_WRITE, CMD_RELOAD_CALIBRATION,
+    CMD_DRIVER_READ, CMD_DRIVER_WRITE, CMD_RELOAD_CALIBRATION, CMD_DRIVER_RESTART,
 } scan_cmd_t;
 
 typedef struct {

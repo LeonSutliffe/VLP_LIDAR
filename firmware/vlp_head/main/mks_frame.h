@@ -15,6 +15,7 @@
 #define MKS_FC_READ_STALL      0x3E
 #define MKS_FC_READ_VERSION    0x40
 #define MKS_FC_READ_CONFIG     0x47
+#define MKS_FC_RESTART         0x41
 #define MKS_FC_CALIBRATE       0x80
 #define MKS_FC_SET_WORK_MODE   0x82
 #define MKS_FC_SET_CURRENT     0x83

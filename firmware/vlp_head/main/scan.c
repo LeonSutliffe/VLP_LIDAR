@@ -503,6 +503,14 @@ static void scan_task(void *arg)
             case CMD_ENCODER_CALIBRATION:
                 if (!busy) run_encoder_calibration();
                 break;
+            case CMD_DRIVER_RESTART:
+                if (!busy) {
+                    bool ok = mks_restart() == ESP_OK;
+                    s_microstep = 0;   // re-read once it is back
+                    set_state(SCAN_IDLE, ok ? "Motor driver restarted" : "Motor driver restart failed");
+                    ESP_LOGI(TAG, "driver restart %s", ok ? "sent" : "FAILED");
+                }
+                break;
             case CMD_RELOAD_CALIBRATION:
                 if (!busy) load_calibration_file();
                 break;
@@ -640,6 +648,11 @@ esp_err_t scan_init(void)
     if (mks_read_microstep(&s_microstep) == ESP_OK) {
         ESP_LOGI(TAG, "MKS answering, microstep %d", s_microstep);
         s_st.mks_ok = true;
+        mks_config_t c;
+        if (mks_read_config(&c) == ESP_OK) {
+            ESP_LOGI(TAG, "MKS config: work mode %d, %d mA, hold %d%%, microstep %d, interpolation %d, overcurrent %d",
+                     c.work_mode, c.current_ma, c.hold_pct, c.microstep, c.interpolation, c.overcurrent);
+        }
     } else {
         ESP_LOGW(TAG, "MKS not answering yet");
         s_microstep = 0;

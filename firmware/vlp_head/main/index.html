@@ -85,6 +85,8 @@
           <div><label>Microstep</label><input id="microstep" type="number" min="1" max="256"></div>
           <div><label>Work mode</label>
             <select id="work_mode" style="width:100%;padding:10px;border-radius:8px;background:#0f1115;color:var(--fg);border:1px solid #333">
+              <option value="0" disabled>CR_OPEN (pulse input)</option><option value="1" disabled>CR_CLOSE (pulse input)</option>
+              <option value="2" disabled>CR_vFOC (pulse input, factory default)</option>
               <option value="3">SR_OPEN</option><option value="4">SR_CLOSE</option><option value="5">SR_vFOC</option>
             </select></div>
         </div>
@@ -99,6 +101,7 @@
         </div>
         <button class="alt" onclick="readDriver()">Read from driver</button>
         <button class="stop" onclick="writeDriver()">Apply to driver</button>
+        <button class="alt" onclick="restartDriver()">Restart driver (keeps settings)</button>
         <div id="advmsg" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
       </details>
       <label>Home WiFi name (optional)</label><input id="wifi_ssid">
@@ -129,6 +132,7 @@ async function post(path, body) {
 function toast(t) { $('toast').textContent = t || ''; }
 async function cmd(c) { const r = await post(c); toast(r.ok ? '' : (r.message || 'Busy')); refresh(); }
 function show(on) { $('modal').style.display = on ? 'flex' : 'none'; }
+async function restartDriver() { const r = await post('driver/restart'); $('advmsg').textContent = r.ok ? 'Restart sent' : (r.message || 'Busy'); refresh(); }
 async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
 async function save() {
   const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value,

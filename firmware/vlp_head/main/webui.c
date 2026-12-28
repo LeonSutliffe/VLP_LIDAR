@@ -465,6 +465,7 @@ esp_err_t webui_init(void)
         {.uri = "/api/release_stall", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_RELEASE_STALL},
         {.uri = "/api/driver", .method = HTTP_GET, .handler = h_driver_get},
         {.uri = "/api/driver", .method = HTTP_POST, .handler = h_driver_post},
+        {.uri = "/api/driver/restart", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_DRIVER_RESTART},
         {.uri = "/api/encoder_calibration", .method = HTTP_POST, .handler = h_cmd,
          .user_ctx = (void *)CMD_ENCODER_CALIBRATION},
     };

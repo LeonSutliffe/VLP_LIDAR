@@ -180,6 +180,17 @@ esp_err_t mks_set_heartbeat_ms(uint32_t ms)
     return (err == ESP_OK && s != 1) ? ESP_FAIL : err;
 }
 
+esp_err_t mks_restart(void)
+{
+    // Manual 5.5.2 (41H): reboots the driver like a power cycle but keeps
+    // its settings and calibration. It may reboot before answering, so a
+    // missing reply is not treated as a failure.
+    uint8_t s = 0;
+    esp_err_t err = simple(MKS_FC_RESTART, NULL, 0, &s, 100);
+    if (err == ESP_ERR_TIMEOUT) return ESP_OK;
+    return (err == ESP_OK && s != 1) ? ESP_FAIL : err;
+}
+
 esp_err_t mks_calibrate_encoder(uint32_t timeout_ms, uint8_t *result)
 {
     // Reply 0 = calibrating, 1 = success, 2 = failed. The driver may send
