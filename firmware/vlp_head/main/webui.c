@@ -217,13 +217,12 @@ static esp_err_t h_asset(httpd_req_t *r)
     return httpd_resp_send(r, a->start, a->end - a->start);
 }
 
-// The hotspot's default password is in the public repo, so anyone nearby
-// could join with it. Updates stay off until it has been changed.
+// The hotspot's default password is in the public repo; the page suggests
+// changing it (updates work either way, Leon's choice 2026-12-29).
 static bool hotspot_default(const vlp_settings_t *c) { return strcmp(c->ap_pass, CONFIG_VLP_AP_DEFAULT_PASS) == 0; }
 
 static const char *update_blocked(const vlp_settings_t *c, const scan_status_t *st)
 {
-    if (hotspot_default(c)) return "Change the hotspot password first (Settings, below)";
     if (st->state == SCAN_PRECHECK || st->state == SCAN_SPINUP || st->state == SCAN_RUNNING ||
         st->state == SCAN_SPINDOWN || st->state == SCAN_ENCODER_CAL || rawlog_active())
         return "Not while scanning";
@@ -380,10 +379,7 @@ static esp_err_t h_driver_post(httpd_req_t *r)
 // POST /api/firmware: the body is build/vlp_head.bin. Replies, then restarts.
 static esp_err_t h_firmware(httpd_req_t *r)
 {
-    vlp_settings_t c;
-    settings_get(&c);
     char msg[128];
-    if (hotspot_default(&c)) return ok(r, ESP_ERR_INVALID_STATE, "Change the hotspot password first (Settings)");
     esp_err_t err = ota_receive(r, msg, sizeof(msg));
     return ok(r, err, msg);
 }

@@ -189,7 +189,7 @@ function updStatus(s) {
     $('updmsg').textContent = s.build !== upd.from ? `Done: now running ${s.build}` : (s.update_note || `Still running ${s.build}`);
     upd.from = s.build;
   }
-  $('apwarn').textContent = s.hotspot_default_pass ? 'The hotspot still uses the default password from the public code. Change it to allow firmware updates.' : '';
+  $('apwarn').textContent = s.hotspot_default_pass ? 'The hotspot still uses the default password from the public code. Anyone nearby who knows it could join, so it is worth changing.' : '';
   $('updblock').textContent = upd.busy ? '' : (s.update_blocked || '');
   $('updbtn').disabled = upd.busy || !!s.update_blocked;
 }

@@ -30,8 +30,9 @@ need to delete `sdkconfig`: the fall-back option switches itself on.
 
 After that, no cable:
 
-1. Phone page → Settings → change the **hotspot password** (updates stay off
-   while it is the default `vlplidar1`), restart, rejoin with the new one.
+1. Optional but wise: phone page → Settings → change the **hotspot
+   password** (the default `vlplidar1` is public in this repo), restart,
+   rejoin with the new one.
 2. Either the PC app's Firmware tab → **Build + update over WiFi** (scanner
    address 192.168.4.1 on its hotspot, or its home WiFi address), or phone
    page → Settings → Firmware update → pick `build/vlp_head.bin`.

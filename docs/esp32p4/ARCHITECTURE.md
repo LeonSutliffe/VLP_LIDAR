@@ -214,8 +214,7 @@ Firmware updates go over WiFi (phone page Settings → Firmware update, or the
 PC app's Firmware tab), see BRINGUP.md "WiFi firmware updates". The flash has
 two 4 MB app slots; a new build boots on trial and the bootloader goes back to
 the old one if it crashes or never gets WiFi up within 20 s. Updates are
-refused while scanning, and until the hotspot password has been changed from
-the default (which is public in this repo).
+refused while scanning.
 
 ## 6. PC tool (`pc_tool/vlp_process`, Python)
 
