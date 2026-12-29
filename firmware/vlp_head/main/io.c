@@ -37,10 +37,12 @@ bool battery_present(void) { return s_batt_mv > 5000; }   // below 5 V = no divi
 int battery_pct(void)
 {
     if (!battery_present()) return -1;
-    // 100 % from 4.15 V/cell (20.75 V): a pack fresh off the Makita charger
-    // rests a little under 4.2 V, and should still read full.
-    static const uint16_t cell[] = {4150, 4100, 4000, 3900, 3800, 3700, 3600, 3500, 3400, 3300, 3100};
-    static const uint8_t pct[]   = { 100,   91,   81,   70,   58,   45,   32,   20,   11,    5,    0};
+    // 100 % from 3.95 V/cell (19.75 V): Leon's pack measures 19.9 V straight
+    // off the charger (2026-12-29), so this leaves a little margin for a rested
+    // pack to still read full. Below that, the usual Li-ion shape down to 0 % at
+    // 3.1 V/cell (the 15.5 V refusal).
+    static const uint16_t cell[] = {3950, 3900, 3800, 3700, 3600, 3500, 3400, 3300, 3100};
+    static const uint8_t pct[]   = { 100,   93,   80,   64,   46,   30,   17,    8,    0};
     const int n = sizeof(cell) / sizeof(cell[0]);
     uint32_t mv = s_batt_mv;
     if (mv <= CONFIG_VLP_BATTERY_REFUSE_MV) return 0;
