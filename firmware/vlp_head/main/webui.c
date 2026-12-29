@@ -253,7 +253,17 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(j, "scans_since_calibration", c.scans_since_cal);
     cJSON_AddNumberToObject(j, "lidar_pps", vlp_rx_packets_per_s());
     cJSON_AddNumberToObject(j, "battery_mv", battery_mv());
+    // Status light + battery icon on the phone page.
+    cJSON_AddBoolToObject(j, "battery_present", battery_present());
+    cJSON_AddNumberToObject(j, "battery_pct", battery_pct());
+    cJSON_AddNumberToObject(j, "battery_warn_mv", CONFIG_VLP_BATTERY_WARN_MV);
+    cJSON_AddNumberToObject(j, "battery_refuse_mv", CONFIG_VLP_BATTERY_REFUSE_MV);
+    cJSON_AddBoolToObject(j, "sd_ok", rawlog_sd_ok());
     cJSON_AddNumberToObject(j, "sd_free_mb", (double)(rawlog_sd_free_bytes() / (1024 * 1024)));
+    cJSON_AddNumberToObject(j, "sd_total_mb", (double)(rawlog_sd_total_bytes() / (1024 * 1024)));
+    cJSON_AddBoolToObject(j, "mks_ok", st.mks_ok);
+    cJSON_AddBoolToObject(j, "calibration_scan", st.calibration_scan);
+    cJSON_AddBoolToObject(j, "lidar_link", vlp_rx_link_up());
     cJSON_AddBoolToObject(j, "clock_set", clock_epoch_s() != 0);
     cJSON_AddStringToObject(j, "home_wifi_ip", s_sta_ip);
     cJSON_AddStringToObject(j, "project", c.project);

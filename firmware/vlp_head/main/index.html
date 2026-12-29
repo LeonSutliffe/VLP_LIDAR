@@ -32,11 +32,42 @@
   .modal .card { max-width:420px; }
   .warn { color:var(--warn); }
   #calres b { font-size:18px; }
+  /* header: logo, battery icon, status light */
+  header { display:flex; align-items:center; gap:14px; margin:6px 0 14px; position:relative; }
+  header h1 { margin:0; flex:1; }
+  .tap { background:none; border:0; padding:6px; margin:0; width:auto; border-radius:10px; display:flex; align-items:center; gap:6px; color:var(--fg); font-size:14px; font-weight:600; }
+  .tap:active { background:#2a2e36; }
+  #light { width:26px; height:26px; border-radius:50%; background:#555; box-shadow:0 0 0 3px #2a2e36; transition:background .3s; }
+  #light.ok   { background:var(--acc);  box-shadow:0 0 10px 2px rgba(34,197,94,.55); }
+  #light.warn { background:var(--warn); box-shadow:0 0 10px 2px rgba(245,166,35,.55); }
+  #light.bad  { background:var(--bad);  box-shadow:0 0 10px 2px rgba(255,92,92,.6); animation:blink 1s steps(2) infinite; }
+  #light.busy { background:var(--blue); box-shadow:0 0 12px 3px rgba(59,130,246,.6); animation:pulse 1.6s ease-in-out infinite; }
+  #light.busy.calib { background:#a855f7; box-shadow:0 0 12px 3px rgba(168,85,247,.6); }
+  @keyframes pulse { 50% { opacity:.45; } }
+  @keyframes blink { 50% { opacity:.35; } }
+  #batt svg { display:block; }
+  .pop { position:absolute; right:0; top:100%; z-index:5; width:min(330px, 100%); background:#232730; border:1px solid #333a46;
+         border-radius:12px; padding:12px 14px; box-shadow:0 8px 24px rgba(0,0,0,.5); display:none; font-size:15px; }
+  .pop.open { display:block; }
+  .pop h3 { margin:0 0 8px; font-size:16px; }
+  .pop ul { list-style:none; margin:0; padding:0; }
+  .pop li { display:flex; gap:9px; align-items:flex-start; padding:5px 0; line-height:1.3; }
+  .pop li i { flex:none; width:10px; height:10px; border-radius:50%; margin-top:5px; background:#555; }
+  .pop li i.ok { background:var(--acc); } .pop li i.warn { background:var(--warn); }
+  .pop li i.bad { background:var(--bad); } .pop li i.busy { background:var(--blue); }
+  .pop .sub { color:var(--dim); font-size:13px; margin-top:6px; }
+  #battpct { font-size:28px; font-weight:700; }
 </style>
 </head>
 <body>
 <main>
-  <h1><img src="/logo.svg" alt="VLP_LIDAR"></h1>
+  <header>
+    <h1><img src="/logo.svg" alt="VLP_LIDAR"></h1>
+    <button class="tap" id="batt" onclick="pop('battpop')" aria-label="Battery"></button>
+    <button class="tap" onclick="pop('lightpop')" aria-label="Status"><span id="light"></span></button>
+    <div class="pop" id="lightpop"><h3 id="lighthead">Connecting...</h3><ul id="lightlist"></ul></div>
+    <div class="pop" id="battpop"><div id="battpct"></div><div id="battsub" class="sub"></div></div>
+  </header>
 
   <div class="card">
     <div id="status">Connecting...</div>
@@ -210,7 +241,6 @@ async function refresh() {
     if (s.state === 'idle') head = s.ready ? 'Ready' : ('Not ready: ' + s.not_ready);
     $('status').textContent = head;
     const bits = [`${s.lidar_pps} lidar pkt/s`, `SD ${s.sd_free_mb} MB free`];
-    if (s.battery_mv > 5000) bits.push(`battery ${(s.battery_mv/1000).toFixed(1)} V`);
     bits.push(s.calibration_stale ? 'calibration due' : `${s.scans_since_calibration} scans since calibration`);
     if (busy) bits.unshift(`${s.head_deg.toFixed(1)}°`);
     $('detail').textContent = bits.join(' · ');
@@ -218,6 +248,7 @@ async function refresh() {
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
     $('stall').style.display = s.stalled ? '' : 'none';
     calCheck(s, busy);
+    drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
     updStatus(s);
@@ -228,6 +259,7 @@ async function refresh() {
     }
   } catch (e) {
     $('status').textContent = 'Not connected';
+    drawLight(null); drawBattery(null);
     if (upd.waitUntil) {
       upd.down = true;
       if (Date.now() > upd.waitUntil) { upd.waitUntil = 0; upd.busy = false; $('updbar').style.display = 'none';
@@ -235,6 +267,98 @@ async function refresh() {
     }
   }
 }
+// ---- status light + battery icon (top right) ----
+// Tap either one for details. The light shows the worst thing going on:
+// red = a scan can't run, amber = worth knowing, blue = busy, green = ready.
+function pop(id) {
+  for (const p of ['lightpop', 'battpop']) $(p).classList.toggle('open', p === id && !$(p).classList.contains('open'));
+}
+document.addEventListener('click', e => { if (!e.target.closest('header')) pop(''); });
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function statusItems(s, busy) {
+  const L = [];   // {l: ok|warn|bad|busy, t: text}
+  const add = (l, t) => L.push({l, t});
+  if (busy) {
+    const what = {checking: 'Checking before the scan', starting: 'Starting the motor', stopping: 'Stopping',
+                  encoder_calibration: 'Encoder calibration running'}[s.state]
+              || (s.calibration_scan ? 'Calibration scan' : 'Scanning');
+    add('busy', s.state === 'scanning' ? `${what}: ${Math.round(s.progress * 100)}%, head at ${s.head_deg.toFixed(1)}°` : what);
+  }
+  if (s.state === 'fault') add('bad', s.message);
+  if (s.state === 'done') {
+    if (s.last_result === 'fail') add('bad', 'Last scan failed: ' + s.message);
+    else if (s.last_result === 'warn') add('warn', 'Last scan finished with warnings: ' + s.message);
+    else add('ok', 'Last scan finished OK');
+  }
+  if (s.not_ready === 'Updating firmware') add('busy', 'Updating firmware');
+  if (!s.sd_ok) add('bad', 'No SD card (or not FAT32)');
+  else if (s.sd_total_mb > 0) {
+    const used = 100 - s.sd_free_mb / s.sd_total_mb * 100;
+    const free = s.sd_free_mb >= 1024 ? (s.sd_free_mb / 1024).toFixed(1) + ' GB' : s.sd_free_mb + ' MB';
+    if (used >= 80) add(used >= 95 ? 'bad' : 'warn', `SD card ${Math.round(used)}% full (${free} free)`);
+  }
+  if (!busy && s.lidar_pps < 100)
+    add('bad', s.lidar_link ? 'No data from the puck (cable is connected: check it is powered and its IP)'
+                            : 'No puck: no Ethernet link to the VLP-16 (check power and cable)');
+  if (!s.mks_ok) add('bad', 'No motor: the motor driver is not answering');
+  if (s.stalled) add('bad', 'Motor stalled: tap Release stall, or hold the button 1.5 s');
+  if (s.battery_present) {
+    if (s.battery_mv < s.battery_refuse_mv) add('bad', `Battery too low to scan (${(s.battery_mv / 1000).toFixed(1)} V)`);
+    else if (s.battery_mv < s.battery_warn_mv) add('warn', `Battery low (${s.battery_pct}%), charge it soon`);
+  }
+  if (s.calibration_stale) add('warn', 'Calibration needed: run a mount calibration scan');
+  // anything else the scanner says is stopping a scan
+  if (s.state === 'idle' && !s.ready && s.not_ready && !L.some(i => i.l === 'bad' || i.l === 'busy'))
+    add('bad', s.not_ready);
+  return L;
+}
+function drawLight(s, busy) {
+  const light = $('light');
+  if (!s) {
+    light.className = '';
+    $('lighthead').textContent = 'Not connected';
+    $('lightlist').innerHTML = '<li><i></i><span>No answer from the scanner. Check you are on its WiFi.</span></li>';
+    return;
+  }
+  const L = statusItems(s, busy);
+  const has = l => L.some(i => i.l === l);
+  const cls = has('bad') ? 'bad' : has('busy') ? 'busy' : has('warn') ? 'warn' : 'ok';
+  light.className = cls + (busy && s.calibration_scan ? ' calib' : '');
+  let head;
+  if (busy) head = s.calibration_scan ? 'Calibration scan' : (s.state === 'encoder_calibration' ? 'Encoder calibration' : 'Scanning');
+  else if (s.state === 'fault') head = 'Error';
+  else if (s.state === 'done') head = 'Scan finished';
+  else if (cls === 'bad' || cls === 'busy') head = 'Idle, not ready';
+  else head = cls === 'warn' ? 'Idle, ready (see notes)' : 'Idle, ready';
+  if (!L.length) L.push({l: 'ok', t: 'Ready to scan'});
+  $('lighthead').textContent = head;
+  $('lightlist').innerHTML = L.map(i => `<li><i class="${i.l}"></i><span>${esc(i.t)}</span></li>`).join('');
+}
+function drawBattery(s) {
+  const W = 30, H = 15;
+  let pct = -1, col = '#777', inner = '';
+  if (s && s.battery_present) {
+    pct = Math.max(0, Math.min(100, s.battery_pct));
+    col = s.battery_mv < s.battery_refuse_mv ? 'var(--bad)' : s.battery_mv < s.battery_warn_mv || pct < 20 ? 'var(--warn)' : 'var(--acc)';
+    inner = `<rect x="3" y="3" width="${Math.max(1.5, (W - 6) * pct / 100)}" height="${H - 6}" rx="1.5" fill="${col}"/>`;
+  } else {
+    inner = `<text x="${W / 2}" y="${H - 3.5}" font-size="11" font-weight="700" text-anchor="middle" fill="#777">?</text>`;
+  }
+  $('batt').innerHTML = `<svg width="${W + 4}" height="${H}" viewBox="0 0 ${W + 4} ${H}">` +
+    `<rect x="0.75" y="0.75" width="${W - 1.5}" height="${H - 1.5}" rx="3" fill="none" stroke="${pct < 0 ? '#777' : '#c9ccd1'}" stroke-width="1.5"/>` +
+    `<rect x="${W + 0.5}" y="${H / 2 - 3}" width="3" height="6" rx="1" fill="${pct < 0 ? '#777' : '#c9ccd1'}"/>${inner}</svg>`;
+  if (!s) { $('battpct').textContent = '--'; $('battsub').textContent = 'Not connected'; return; }
+  if (pct < 0) {
+    $('battpct').textContent = 'No reading';
+    $('battsub').textContent = 'No battery voltage seen (running on USB, or the divider on the battery pin is not fitted).';
+    return;
+  }
+  $('battpct').innerHTML = `<span style="color:${col}">${pct}%</span>`;
+  $('battsub').textContent = `${(s.battery_mv / 1000).toFixed(1)} V` +
+    (s.battery_mv < s.battery_refuse_mv ? ' · too low to start a scan' : s.battery_mv < s.battery_warn_mv ? ' · low, charge soon' : '') +
+    ' · estimated from voltage, reads a little low while the motor runs';
+}
+
 async function readDriver() {
   $('advmsg').textContent = 'Reading...';
   const d = await (await fetch('/api/driver')).json();

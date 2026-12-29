@@ -23,6 +23,28 @@ static volatile uint32_t s_batt_mv;
 uint32_t battery_mv(void) { return s_batt_mv; }
 bool battery_present(void) { return s_batt_mv > 5000; }   // below 5 V = no divider fitted
 
+// Rough charge left in the Makita 18 V (5S Li-ion) pack from its voltage.
+// Resting voltage per cell vs charge; reads a little low while the motor
+// pulls current. Clamped to 0 % at the "refuse to scan" voltage.
+int battery_pct(void)
+{
+    if (!battery_present()) return -1;
+    static const uint16_t cell[] = {4200, 4100, 4000, 3900, 3800, 3700, 3600, 3500, 3400, 3300, 3100};
+    static const uint8_t pct[]   = { 100,   91,   81,   70,   58,   45,   32,   20,   11,    5,    0};
+    const int n = sizeof(cell) / sizeof(cell[0]);
+    uint32_t mv = s_batt_mv;
+    if (mv <= CONFIG_VLP_BATTERY_REFUSE_MV) return 0;
+    uint32_t c = mv / 5;
+    if (c >= cell[0]) return 100;
+    for (int i = 1; i < n; i++) {
+        if (c >= cell[i]) {
+            int p = pct[i] + (int)((c - cell[i]) * (pct[i - 1] - pct[i]) / (cell[i - 1] - cell[i]));
+            return p < 0 ? 0 : (p > 100 ? 100 : p);
+        }
+    }
+    return 0;
+}
+
 // ---------- battery ----------
 static void battery_init(void)
 {

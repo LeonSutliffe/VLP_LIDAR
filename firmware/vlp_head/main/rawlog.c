@@ -66,6 +66,13 @@ uint64_t rawlog_sd_free_bytes(void)
     return free_b;
 }
 
+uint64_t rawlog_sd_total_bytes(void)
+{
+    uint64_t total = 0, free_b = 0;
+    if (!s_sd_ok || esp_vfs_fat_info(MOUNT, &total, &free_b) != ESP_OK) return 0;
+    return total;
+}
+
 static esp_err_t mount_sd(void)
 {
 #if CONFIG_VLP_SD_POWER_GPIO >= 0

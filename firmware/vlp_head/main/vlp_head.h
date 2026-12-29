@@ -102,6 +102,7 @@ typedef struct {
 esp_err_t rawlog_init(void);
 bool rawlog_sd_ok(void);
 uint64_t rawlog_sd_free_bytes(void);
+uint64_t rawlog_sd_total_bytes(void);
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
 bool rawlog_active(void);
@@ -160,6 +161,7 @@ esp_err_t scan_save_calibration(const char *json);
 esp_err_t io_init(void);
 uint32_t battery_mv(void);       // 0 if no divider fitted
 bool battery_present(void);
+int battery_pct(void);           // rough charge left, -1 if no divider fitted
 
 // ---------- WiFi + phone page (webui.c) ----------
 esp_err_t webui_init(void);
