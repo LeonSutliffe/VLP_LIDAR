@@ -164,6 +164,10 @@ bool battery_present(void);
 // ---------- WiFi + phone page (webui.c) ----------
 esp_err_t webui_init(void);
 const char *webui_ip(void);
+// Hotspot sign-in pop-up (captive.c): DNS + redirect for hotspot clients only.
+struct esp_netif_obj;
+void captive_init(struct esp_netif_obj *ap_netif);
+void captive_http(void *srv);   // httpd_handle_t
 
 // ---------- WiFi firmware update (ota.c) ----------
 struct httpd_req;

@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "mks.c" "vlp_rx.c" "rawlog.c" "scan.c" "settings.c" "io.c" "webui.c" "ota.c"
+    SRCS "main.c" "mks.c" "vlp_rx.c" "rawlog.c" "scan.c" "settings.c" "io.c" "webui.c" "captive.c" "ota.c"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "index.html"
     EMBED_FILES "calib.js"

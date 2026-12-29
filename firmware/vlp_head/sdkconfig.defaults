@@ -10,6 +10,8 @@ CONFIG_FATFS_MAX_LFN=255
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
 CONFIG_ETH_DMA_RX_BUFFER_NUM=20
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# Room for the phone page's connections plus the hotspot DNS (captive.c).
+CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # WiFi updates: boot the new firmware once, keep it only if it starts up
 # (ota.c marks it good); otherwise the bootloader goes back to the old one.

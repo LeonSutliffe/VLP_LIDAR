@@ -116,7 +116,7 @@ static const char *static_ip_check(const char *ip_s, const char *gw_s, const cha
 
 static esp_err_t wifi_start(const vlp_settings_t *c)
 {
-    esp_netif_create_default_wifi_ap();
+    captive_init(esp_netif_create_default_wifi_ap());   // hotspot sign-in pop-up (captive.c)
     s_sta_if = esp_netif_create_default_wifi_sta();
     if (c->wifi_ssid[0] && c->sta_ip[0]) {
         const char *why = static_ip_check(c->sta_ip, c->sta_gw, c->sta_mask, &s_static);
@@ -571,6 +571,11 @@ esp_err_t webui_init(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_uri_handlers = 24;
+    // Sockets: the server's own two, the lidar's and the hotspot DNS take 4,
+    // one spare. Phone sign-in checks open several connections at once, so
+    // the oldest idle one is closed when they run out.
+    cfg.max_open_sockets = CONFIG_LWIP_MAX_SOCKETS - 5 > 10 ? 10 : CONFIG_LWIP_MAX_SOCKETS - 5;
+    cfg.lru_purge_enable = true;
     cfg.stack_size = 8192;   // firmware upload (ota.c) needs more than the default
     cfg.core_id = 0;
     httpd_handle_t srv;
@@ -597,5 +602,6 @@ esp_err_t webui_init(void)
          .user_ctx = (void *)CMD_ENCODER_CALIBRATION},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(srv, &uris[i]);
+    captive_http(srv);   // unknown pages on the hotspot -> phone page
     return wifi_err;   // tells ota.c whether a new firmware got WiFi going
 }
