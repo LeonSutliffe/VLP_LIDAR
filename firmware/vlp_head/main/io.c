@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "sdkconfig.h"
 #include "vlp_head.h"
 
@@ -18,7 +19,14 @@ static const char *TAG = "io";
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali;
 static adc_channel_t s_chan;
-static volatile uint32_t s_batt_mv;
+static volatile uint32_t s_batt_mv;   // corrected, smoothed
+static volatile uint32_t s_raw_mv;    // before the trim below, smoothed
+// Per-scanner correction for resistor tolerance and ADC error, x10000
+// (10000 = none). Set from a multimeter reading via POST /api/battery_calibrate,
+// kept in NVS ("vlp"/"batt_trim"). No setting on the phone page on purpose.
+static volatile uint32_t s_trim = 10000;
+#define TRIM_MIN 8500
+#define TRIM_MAX 11500
 
 uint32_t battery_mv(void) { return s_batt_mv; }
 bool battery_present(void) { return s_batt_mv > 5000; }   // below 5 V = no divider fitted
@@ -29,7 +37,9 @@ bool battery_present(void) { return s_batt_mv > 5000; }   // below 5 V = no divi
 int battery_pct(void)
 {
     if (!battery_present()) return -1;
-    static const uint16_t cell[] = {4200, 4100, 4000, 3900, 3800, 3700, 3600, 3500, 3400, 3300, 3100};
+    // 100 % from 4.15 V/cell (20.75 V): a pack fresh off the Makita charger
+    // rests a little under 4.2 V, and should still read full.
+    static const uint16_t cell[] = {4150, 4100, 4000, 3900, 3800, 3700, 3600, 3500, 3400, 3300, 3100};
     static const uint8_t pct[]   = { 100,   91,   81,   70,   58,   45,   32,   20,   11,    5,    0};
     const int n = sizeof(cell) / sizeof(cell[0]);
     uint32_t mv = s_batt_mv;
@@ -46,8 +56,37 @@ int battery_pct(void)
 }
 
 // ---------- battery ----------
+uint32_t battery_trim(void) { return s_trim; }
+
+esp_err_t battery_calibrate(uint32_t actual_mv)
+{
+    uint32_t t = 10000;   // actual_mv 0 = back to no correction
+    if (actual_mv) {
+        if (!s_raw_mv || !battery_present()) return ESP_ERR_INVALID_STATE;
+        t = (uint32_t)((uint64_t)actual_mv * 10000 / s_raw_mv);
+        if (t < TRIM_MIN || t > TRIM_MAX) return ESP_ERR_INVALID_ARG;   // >15 % off: wiring, not tolerance
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("vlp", NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u32(h, "batt_trim", t);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+    s_trim = t;
+    s_batt_mv = (uint32_t)((uint64_t)s_raw_mv * t / 10000);
+    ESP_LOGI(TAG, "battery trim %u (reads %u mV)", (unsigned)t, (unsigned)s_batt_mv);
+    return ESP_OK;
+}
+
 static void battery_init(void)
 {
+    nvs_handle_t h;
+    if (nvs_open("vlp", NVS_READONLY, &h) == ESP_OK) {
+        uint32_t t;
+        if (nvs_get_u32(h, "batt_trim", &t) == ESP_OK && t >= TRIM_MIN && t <= TRIM_MAX) s_trim = t;
+        nvs_close(h);
+    }
 #if CONFIG_VLP_BATT_ADC_GPIO >= 0
     adc_unit_t unit;
     if (adc_oneshot_io_to_channel(CONFIG_VLP_BATT_ADC_GPIO, &unit, &s_chan) != ESP_OK) {
@@ -83,7 +122,8 @@ static void battery_sample(void)
     if (!n) return;
     uint32_t pin_mv = sum / n;
     uint32_t mv = (uint32_t)((uint64_t)pin_mv * CONFIG_VLP_BATT_DIVIDER_X1000 / 1000);
-    s_batt_mv = s_batt_mv ? (s_batt_mv * 3 + mv) / 4 : mv;   // light smoothing
+    s_raw_mv = s_raw_mv ? (s_raw_mv * 3 + mv) / 4 : mv;   // light smoothing
+    s_batt_mv = (uint32_t)((uint64_t)s_raw_mv * s_trim / 10000);
 }
 
 // ---------- indicator: the start button's built-in LED ----------

@@ -319,6 +319,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(j, "battery_pct", battery_pct());
     cJSON_AddNumberToObject(j, "battery_warn_mv", CONFIG_VLP_BATTERY_WARN_MV);
     cJSON_AddNumberToObject(j, "battery_refuse_mv", CONFIG_VLP_BATTERY_REFUSE_MV);
+    cJSON_AddNumberToObject(j, "battery_trim", battery_trim());
     cJSON_AddBoolToObject(j, "sd_ok", rawlog_sd_ok());
     cJSON_AddNumberToObject(j, "sd_free_mb", (double)(rawlog_sd_free_bytes() / (1024 * 1024)));
     cJSON_AddNumberToObject(j, "sd_total_mb", (double)(rawlog_sd_total_bytes() / (1024 * 1024)));
@@ -469,6 +470,26 @@ static esp_err_t h_time(httpd_req_t *r)
     if (cJSON_IsNumber(v)) clock_set_epoch_us((int64_t)v->valuedouble * 1000);
     cJSON_Delete(j);
     return ok(r, ESP_OK, NULL);
+}
+
+// POST /api/battery_calibrate {"actual_mv": 20830}: the pack's voltage on a
+// multimeter right now; {"actual_mv": 0} clears the correction. Not on the
+// phone page (kept minimal); use curl or the browser console.
+static esp_err_t h_battery_cal(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    cJSON *v = j ? cJSON_GetObjectItem(j, "actual_mv") : NULL;
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    const char *msg = "Send actual_mv";
+    if (cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble < 30000) {
+        err = battery_calibrate((uint32_t)v->valuedouble);
+        msg = err == ESP_OK ? NULL
+            : err == ESP_ERR_INVALID_STATE ? "No battery reading"
+            : err == ESP_ERR_INVALID_ARG ? "More than 15 % off: check the divider wiring"
+            : "Could not save";
+    }
+    cJSON_Delete(j);
+    return ok(r, err, msg);
 }
 
 static esp_err_t h_cmd(httpd_req_t *r)
@@ -670,6 +691,7 @@ esp_err_t webui_init(void)
         {.uri = "/api/settings", .method = HTTP_POST, .handler = h_settings},
         {.uri = "/api/firmware", .method = HTTP_POST, .handler = h_firmware},
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
+        {.uri = "/api/battery_calibrate", .method = HTTP_POST, .handler = h_battery_cal},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
         {.uri = "/api/calibrate", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START_CALIBRATION},

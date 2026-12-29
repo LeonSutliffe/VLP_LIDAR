@@ -162,6 +162,10 @@ esp_err_t io_init(void);
 uint32_t battery_mv(void);       // 0 if no divider fitted
 bool battery_present(void);
 int battery_pct(void);           // rough charge left, -1 if no divider fitted
+// Correct the reading so it shows actual_mv now (multimeter across the pack);
+// 0 clears the correction. Saved in NVS.
+esp_err_t battery_calibrate(uint32_t actual_mv);
+uint32_t battery_trim(void);     // x10000, 10000 = no correction
 
 // ---------- WiFi + phone page (webui.c) ----------
 esp_err_t webui_init(void);
