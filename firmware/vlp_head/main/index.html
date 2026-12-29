@@ -149,6 +149,18 @@
         <button class="stop" id="sdbtn" onclick="showFmt(true)">Format SD card...</button>
         <div id="sdmsg" style="font-size:13px;margin-top:6px"></div>
       </details>
+      <details id="retmode" style="margin-top:12px">
+        <summary>Lidar return mode</summary>
+        <p style="color:var(--dim);font-size:13px"><b>Single</b> (strongest echo) for buildings, rooms and other solid
+           surfaces. <b>Dual</b> also keeps a second echo where one pulse hits two things: trees, hedges, fences,
+           glass, object edges. Dual makes files about twice as big. Saved in the puck itself.</p>
+        <div id="retnow" style="font-size:14px;margin-top:6px"></div>
+        <div class="row">
+          <button class="alt" id="ret_strongest" onclick="setReturns('strongest')">Single</button>
+          <button class="alt" id="ret_dual" onclick="setReturns('dual')">Dual</button>
+        </div>
+        <div id="retmsg" style="font-size:13px;margin-top:6px"></div>
+      </details>
       <details id="upd" style="margin-top:12px">
         <summary>Firmware update</summary>
         <p style="color:var(--dim);font-size:13px">Pick <b>build/vlp_head.bin</b> from a firmware build (or use the PC app's
@@ -224,6 +236,28 @@ function sdStatus(s, busy) {
     $('sdmsg').style.color = s.sd_state === 'ok' ? 'var(--dim)' : '#f66';
   }
 }
+let retAsked = false;
+async function setReturns(mode) {
+  const r = await post('return_mode', {mode});
+  retAsked = r.ok;
+  $('retmsg').textContent = r.message || ''; $('retmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
+  refresh();
+}
+const RET_NAMES = {strongest: 'Single return (strongest)', last: 'Single return (last)', dual: 'Dual return'};
+function retStatus(s, busy) {
+  $('retnow').textContent = s.return_mode_changing ? 'Changing...'
+    : s.return_mode ? 'Puck is on: ' + RET_NAMES[s.return_mode] : 'Puck mode unknown (no data from the puck)';
+  for (const m of ['strongest', 'dual']) {
+    const b = $('ret_' + m), on = s.return_mode === m;
+    b.disabled = busy || s.return_mode_changing;
+    b.className = on ? '' : 'alt';   // the mode in use is the coloured one
+  }
+  if (retAsked && !s.return_mode_changing && s.return_mode_result) {
+    retAsked = false;
+    $('retmsg').textContent = s.return_mode_result;
+    $('retmsg').style.color = /^(Now|Set to)/.test(s.return_mode_result) ? 'var(--dim)' : '#f66';
+  }
+}
 async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
 async function save() {
   const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value,
@@ -284,13 +318,14 @@ async function refresh() {
     if (s.state === 'idle') head = s.ready ? 'Ready' : ('Not ready: ' + s.not_ready);
     $('status').textContent = head;
     const bits = [`${s.lidar_pps} lidar pkt/s`, `SD ${s.sd_free_mb} MB free`];
+    if (s.return_mode === 'dual') bits.push('dual return');
     bits.push(s.calibration_stale ? 'calibration due' : `${s.scans_since_calibration} scans since calibration`);
     if (busy) bits.unshift(`${s.head_deg.toFixed(1)}°`);
     $('detail').textContent = bits.join(' · ');
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
     $('stall').style.display = s.stalled ? '' : 'none';
-    calCheck(s, busy); sdStatus(s, busy);
+    calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy);
     drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');

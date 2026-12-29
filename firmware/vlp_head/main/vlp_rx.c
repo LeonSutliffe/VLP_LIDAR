@@ -23,10 +23,12 @@ static const char *TAG = "vlp_rx";
 static volatile bool s_link_up;
 static volatile uint32_t s_count_this_s, s_rate;
 static volatile uint8_t s_return_mode;
+static volatile uint32_t s_puck_ip;
 
 bool vlp_rx_link_up(void) { return s_link_up; }
 uint32_t vlp_rx_packets_per_s(void) { return s_rate; }
 uint8_t vlp_rx_return_mode(void) { return s_return_mode; }
+uint32_t vlp_rx_puck_ip(void) { return s_puck_ip; }
 
 static void eth_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -89,6 +91,7 @@ static void rx_task(void *arg)
             if (k == 0 && n == VLP_PACKET_LEN) {
                 s_count_this_s++;
                 s_return_mode = buf[1204];
+                s_puck_ip = from.sin_addr.s_addr;
             }
             if (rawlog_active()) {
                 rawlog_udp(t, from.sin_addr.s_addr, ntohs(from.sin_port), dport, buf, n);

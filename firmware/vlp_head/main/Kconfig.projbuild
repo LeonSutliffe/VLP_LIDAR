@@ -82,6 +82,13 @@ menu "VLP_LIDAR"
         config VLP_ETH_IP
             string "P4 Ethernet address (VLP-16 side)"
             default "192.168.1.100"
+        config VLP_PUCK_IP
+            string "VLP-16 address (used until its first data packet arrives)"
+            default "192.168.1.201"
+            help
+                Only for changing the puck's own settings (return mode) from the
+                phone page. Once data packets arrive, their sender's address is
+                used instead.
         config VLP_AP_SSID
             string "WiFi hotspot name"
             default "VLP_LIDAR"

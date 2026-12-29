@@ -169,6 +169,7 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
 {
     static char why[64];
     *stalled_out = false;
+    if (puck_busy()) return "Changing the lidar return mode";
     if (!rawlog_sd_ok()) return "No SD card (must be FAT32)";
     if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) return "No data from the VLP-16";
     uint64_t need = (uint64_t)duration_s * 2000000ULL + 50000000ULL;   // ~2 MB/s worst case
@@ -621,6 +622,7 @@ static void scan_task(void *arg)
                 }
                 const char *why = NULL;
                 if (s_hold) why = "Updating firmware";
+                else if (puck_busy()) why = "Changing the lidar return mode";
                 else if (!rawlog_sd_ok()) why = "No SD card";
                 else if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) why = "No data from the VLP-16";
                 else if (!s_st.mks_ok) why = "Motor driver not answering";
