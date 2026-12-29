@@ -63,9 +63,12 @@ def packet_span_us(mode: int) -> float:
 
 
 def decode(pk: np.ndarray, t_packet_vlp_us: np.ndarray, min_range: float = 0.4,
-           max_range: float = 120.0, drop_dual_duplicates: bool = True) -> Points:
-    """Decode packets into points. t_packet_vlp_us: unwrapped packet timestamps."""
-    mode = return_mode(pk)
+           max_range: float = 120.0, drop_dual_duplicates: bool = True, mode: int | None = None) -> Points:
+    """Decode packets into points. t_packet_vlp_us: unwrapped packet timestamps.
+    mode: the scan's return mode (pass it when decoding a scan in chunks, so
+    every chunk is read the same way); None = work it out from these packets."""
+    if mode is None:
+        mode = return_mode(pk)
     dual = mode == RETURN_DUAL
     n = pk.shape[0]
     az = pk["blocks"]["az"].astype(np.float64) / 100.0             # (n,12) deg

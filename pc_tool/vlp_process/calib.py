@@ -116,7 +116,11 @@ def solve(scan: pipeline.RawScan, start_mount: dict, max_points: int = 400_000,
     """Returns a dict with success, roll/pitch, before/after numbers, error."""
     say = progress or (lambda f, t="": None)
     say(0.02, "decoding calibration scan")
-    res = pipeline.process(scan, start_mount, keep_sensor=True)
+    # A calibration scan is one turn (~30 s). If one runs much longer, decode
+    # only every Nth packet so memory stays bounded (~12 M points at most);
+    # the solve samples max_points of them anyway.
+    step = max(1, int(np.ceil(scan.n_packets * 384 / 12_000_000)))
+    res = pipeline.process(scan, start_mount, keep_sensor=True, packet_step=step)
     rng = np.random.default_rng(seed)
     n = res.xyz_sensor.shape[0]
     if n < 5000:

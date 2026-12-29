@@ -77,6 +77,7 @@ import os
 import struct
 import time
 import uuid
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -264,6 +265,7 @@ class _PagedWriter:
         self._total = total_logical_length
         self._progress_cb = progress_cb
         self._written = 0
+        self.first_page = None   # page 0's content bytes, kept so it can be patched
 
     def write(self, data: bytes) -> None:
         self._buf += data
@@ -294,6 +296,8 @@ class _PagedWriter:
         chunk = bytes(self._buf[:n_bytes])
         del self._buf[:n_bytes]
         payloads = np.frombuffer(chunk, dtype=np.uint8).reshape(n_pages, PAGE_PAYLOAD)
+        if self.first_page is None:
+            self.first_page = payloads[0].tobytes()
         crcs = _crc32c_pages(payloads).astype(np.uint32)
         out = bytearray(n_pages * PAGE_SIZE)
         for i in range(n_pages):
@@ -340,57 +344,14 @@ def _bounds(col: np.ndarray) -> tuple[float, float]:
     return float(np.nanmin(col)), float(np.nanmax(col))
 
 
-def write_e57(
-    path: str,
-    points: np.ndarray,
-    field_names: tuple[str, ...] = DEFAULT_FIELD_NAMES,
-    metadata: Optional[dict] = None,
-    progress_cb=None,
-) -> None:
-    """Writes an Nx(len(field_names)) float array as a single-scan ASTM
-    E57 file -- field_names must start with DEFAULT_FIELD_NAMES (x, y,
-    z, intensity all matter to the surrounding metadata: cartesianBounds,
-    intensityLimits, pose), with anything past that (ring, time, ...)
-    riding along as additional prototype/CompressedVector fields, same
-    "Float precision=single" encoding, no special handling needed since
-    _iter_data_packets already generalizes over an arbitrary field list.
-    A column that's entirely NaN (see node.py's EXTRA_POINT_FIELDS
-    fallback) still gets written -- a reader sees NaN values with a
-    (0.0, 0.0) bound, self-explanatory as "not really populated" rather
-    than silently dropped.
-
-    progress_cb (optional): called with a real (not estimated) 0.0-1.0
-    fraction of the logical output written so far, roughly every ~4MB --
-    see _PagedWriter's own docstring for why that's cheap enough to call
-    unthrottled.
-
-    metadata (all optional) may include: station_name, description,
-    sensor_vendor, sensor_model, sensor_serial, acquisition_start_unix,
-    acquisition_end_unix (float unix timestamps -- defaults to now/now
-    if omitted), coordinate_metadata (free text, e.g. a note on the
-    output frame/units).
-
-    Pose is written as identity (no rotation, no translation) -- points
-    is expected to already be in scan_aggregator's own output_frame (see
-    _transform_and_accumulate), the same convention write_pcd's own
-    output uses, so there is no separate scan-to-world transform to
-    record here.
-    """
-    if field_names[: len(DEFAULT_FIELD_NAMES)] != DEFAULT_FIELD_NAMES:
-        raise ValueError(f"field_names must start with {DEFAULT_FIELD_NAMES}, got {field_names}")
-    metadata = metadata or {}
-    n = points.shape[0]
-    pts = np.ascontiguousarray(points, dtype=np.float32)
-    columns = [pts[:, i] for i in range(len(field_names))]
-    x, y, z, intensity = columns[0], columns[1], columns[2], columns[3]
-    field_bounds = [_bounds(col) for col in columns]
-
+def _build_xml(n: int, field_names, field_bounds, metadata: dict, now: float,
+               points_file_offset: int = 48) -> bytes:
+    """The XML section for one scan of n points (field_bounds: (min, max)
+    per field, in field_names order)."""
     x_min, x_max = field_bounds[0]
     y_min, y_max = field_bounds[1]
     z_min, z_max = field_bounds[2]
     i_min, i_max = field_bounds[3]
-
-    now = time.time()
     acq_start = float(metadata.get("acquisition_start_unix", now))
     acq_end = float(metadata.get("acquisition_end_unix", acq_start))
     station_name = _xml_escape(str(metadata.get("station_name", "scan")))
@@ -403,47 +364,18 @@ def write_e57(
     scan_guid = f"{{{uuid.uuid4()}}}"
 
     # Arbitrary extra {element_name: text} pairs, rendered as their own
-    # sibling String elements after <description> -- e.g. node.py passes
-    # real scan config / mount calibration / raw sensor status through
-    # here as separate machine-readable fields rather than burying JSON
-    # inside the human-readable description text. Not standard E57
-    # element names, but neither is "ring"/"time" on the CompressedVector
-    # side (see _E57_PROTOTYPE_NAMES) -- same reasoning: a real reader
-    # that doesn't recognize an element name just ignores it rather than
-    # refusing the file, confirmed against pye57/libE57Format.
+    # sibling String elements after <description>. Not standard E57
+    # element names, but a real reader that doesn't recognize an element
+    # name just ignores it rather than refusing the file, confirmed
+    # against pye57/libE57Format.
     extra_fields_xml = "".join(
         f'\n      <{name} type="String"><![CDATA[{_xml_escape(str(value))}]]></{name}>'
         for name, value in (metadata.get("extra_string_fields") or {}).items()
     )
-
-    # CompressedVector section: placed immediately after the 48-byte file
-    # header, matching the reference implementation's own layout. Its own
-    # dataPhysicalOffset is always 80 in practice (48-byte header + this
-    # 32-byte section header, always well inside page 0 for this
-    # project's layout -- no scan is ever small enough to matter), but
-    # still run through _logical_to_physical_offset rather than left as
-    # a bare literal, for the same reason xml_physical_offset below must
-    # be: it's a field actually named "...Physical...", not a value this
-    # module gets to assume stays a no-op just because it always has so
-    # far (see that function's own docstring for how this was found).
-    #
-    # section_logical_length is computed WITHOUT ever materializing the
-    # packets themselves (see _data_packets_logical_length's own
-    # docstring) -- the packets are only actually built later, streamed
-    # straight to disk one at a time, once every header/offset value that
-    # depends on their total length is already known.
-    section_logical_length = 32 + _data_packets_logical_length(n, len(field_names))
-    data_physical_offset = _logical_to_physical_offset(48 + 32)
-    section_header = struct.pack(
-        "<B7xQQQ", 1, section_logical_length, data_physical_offset, 0
-    )
-    points_file_offset = 48
-
     sensor_serial_xml = (
         f'\n      <sensorSerialNumber type="String"><![CDATA[{_xml_escape(str(sensor_serial))}]]></sensorSerialNumber>'
         if sensor_serial else ""
     )
-
     prototype_entries = "\n".join(
         f'          <{_E57_PROTOTYPE_NAMES.get(name, name)} type="Float" '
         f'precision="single" minimum="{lo!r}" maximum="{hi!r}"/>'
@@ -519,54 +451,158 @@ def write_e57(
   </images2D>
 </e57Root>
 """
-    xml_bytes = xml.encode("utf-8")
+    return xml.encode("utf-8")
 
-    # Every value the 48-byte header needs is now known -- computed purely
-    # from section_logical_length and len(xml_bytes), never from actually
-    # holding the section's or the whole file's bytes in memory (contrast
-    # with the old header_placeholder-then-splice approach this replaced,
-    # which needed the real logical_content bytes to already exist just to
-    # measure len(...) and then slice padding onto them). That's what lets
-    # the real header be written first, in one streaming pass, instead of
-    # needing to seek back and patch it in afterwards.
-    xml_physical_offset = _logical_to_physical_offset(48 + section_logical_length)
-    xml_logical_length = len(xml_bytes)
 
-    total_logical_length = 48 + section_logical_length + xml_logical_length
-    remainder = total_logical_length % PAGE_PAYLOAD
-    padded_logical_length = (
-        total_logical_length if remainder == 0
-        else total_logical_length + (PAGE_PAYLOAD - remainder)
-    )
-    n_pages = padded_logical_length // PAGE_PAYLOAD
-    file_physical_length = n_pages * PAGE_SIZE
+class E57StreamWriter:
+    """Single-scan E57 written a chunk at a time, for scans too big to hold
+    in memory. Same file layout as before (48-byte header, one
+    CompressedVector section right after it, XML last), and the XML (point
+    count, bounds) is written after the points anyway. Only the 48-byte
+    file header and the 32-byte section header at the very start depend on
+    the total size, so they go out as zeros and close() rewrites page 0
+    (with its CRC) once everything is known."""
 
-    real_header = struct.pack(
-        "<8sIIQQQQ",
-        b"ASTM-E57",
-        1,
-        0,
-        file_physical_length,
-        xml_physical_offset,
-        xml_logical_length,
-        PAGE_SIZE,
-    )
+    def __init__(self, path: str, field_names: tuple[str, ...] = DEFAULT_FIELD_NAMES,
+                 metadata: Optional[dict] = None, progress_cb=None, expected_points: int = 0):
+        if tuple(field_names[: len(DEFAULT_FIELD_NAMES)]) != DEFAULT_FIELD_NAMES:
+            raise ValueError(f"field_names must start with {DEFAULT_FIELD_NAMES}, got {field_names}")
+        self.path = path
+        self.field_names = tuple(field_names)
+        self.metadata = dict(metadata or {})
+        self.n = 0
+        self._k = len(self.field_names)
+        _, _, self._max_records = _packet_split_params(self._k)
+        self._pending: list[np.ndarray] = []   # (rows, k) float32 blocks not yet packed
+        self._pending_rows = 0
+        self._lo = np.full(self._k, np.inf)
+        self._hi = np.full(self._k, -np.inf)
+        self._packets_len = 0
+        self._now = time.time()
+        self._f = open(path, "w+b")
+        total = 48 + 32 + _data_packets_logical_length(expected_points, self._k) if expected_points else 0
+        self._w = _PagedWriter(self._f, total_logical_length=total, progress_cb=progress_cb)
+        self._w.write(b"\x00" * (48 + 32))
 
-    # Streamed straight to disk as complete physical pages (see
-    # _PagedWriter's own docstring for why this replaced the old
-    # build-everything-in-RAM-then-write-once approach) -- at no point
-    # does the full packed dataset, or even one page-batch's worth of it
-    # for longer than necessary, sit in memory more than once.
-    with open(path, "wb") as f:
-        writer = _PagedWriter(f, total_logical_length=total_logical_length, progress_cb=progress_cb)
-        writer.write(real_header)
-        writer.write(section_header)
-        for packet in _iter_data_packets(columns):
-            writer.write(packet)
-        writer.write(xml_bytes)
-        writer.finish()
-        f.flush()
-        os.fsync(f.fileno())
+    def append(self, columns) -> None:
+        """columns: one 1-D array per field, all the same length."""
+        rows = np.column_stack([np.asarray(c, dtype=np.float32) for c in columns])
+        if rows.shape[1] != self._k:
+            raise ValueError(f"expected {self._k} columns, got {rows.shape[1]}")
+        if rows.shape[0] == 0:
+            return
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)   # all-NaN column: fmin keeps the old bound
+            self._lo = np.fmin(self._lo, np.nanmin(rows, axis=0))
+            self._hi = np.fmax(self._hi, np.nanmax(rows, axis=0))
+        self._pending.append(rows)
+        self._pending_rows += rows.shape[0]
+        self.n += rows.shape[0]
+        if self._pending_rows >= self._max_records:
+            self._emit(final=False)
+
+    def _emit(self, final: bool) -> None:
+        if not self._pending:
+            rows = np.zeros((0, self._k), dtype=np.float32)
+        else:
+            rows = np.concatenate(self._pending) if len(self._pending) > 1 else self._pending[0]
+        take = rows.shape[0] if final else (rows.shape[0] // self._max_records) * self._max_records
+        cols = [rows[:take, i] for i in range(self._k)]
+        if take > 0 or (final and self.n == 0):
+            for packet in _iter_data_packets(cols):
+                self._packets_len += len(packet)
+                self._w.write(packet)
+        rest = rows[take:]
+        self._pending = [rest] if rest.shape[0] else []
+        self._pending_rows = rest.shape[0]
+
+    def close(self, metadata_update: Optional[dict] = None) -> None:
+        """metadata_update: extra metadata only known at the end (merged in)."""
+        if metadata_update:
+            self.metadata.update(metadata_update)
+        if self._pending_rows or self.n == 0:
+            self._emit(final=True)
+        bounds = [(float(lo), float(hi)) if np.isfinite(lo) and np.isfinite(hi) else (0.0, 0.0)
+                  for lo, hi in zip(self._lo, self._hi)]
+        xml_bytes = _build_xml(self.n, self.field_names, bounds, self.metadata, self._now)
+        self._w.write(xml_bytes)
+        self._w.finish()
+
+        section_logical_length = 32 + self._packets_len
+        total_logical_length = 48 + section_logical_length + len(xml_bytes)
+        n_pages = -(-total_logical_length // PAGE_PAYLOAD)
+        real_header = struct.pack(
+            "<8sIIQQQQ", b"ASTM-E57", 1, 0,
+            n_pages * PAGE_SIZE,
+            _logical_to_physical_offset(48 + section_logical_length),
+            len(xml_bytes),
+            PAGE_SIZE,
+        )
+        section_header = struct.pack("<B7xQQQ", 1, section_logical_length,
+                                     _logical_to_physical_offset(48 + 32), 0)
+        page0 = bytearray(self._w.first_page)
+        page0[:80] = real_header + section_header
+        crc = int(_crc32c_pages(np.frombuffer(bytes(page0), dtype=np.uint8).reshape(1, PAGE_PAYLOAD))[0])
+        self._f.seek(0)
+        self._f.write(bytes(page0) + struct.pack(">I", crc))
+        self._f.flush()
+        os.fsync(self._f.fileno())
+        self._f.close()
+
+    def abort(self) -> None:
+        try:
+            self._f.close()
+        finally:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+
+
+def write_e57(
+    path: str,
+    points: np.ndarray,
+    field_names: tuple[str, ...] = DEFAULT_FIELD_NAMES,
+    metadata: Optional[dict] = None,
+    progress_cb=None,
+) -> None:
+    """Writes an Nx(len(field_names)) float array as a single-scan ASTM
+    E57 file -- field_names must start with DEFAULT_FIELD_NAMES (x, y,
+    z, intensity all matter to the surrounding metadata: cartesianBounds,
+    intensityLimits, pose), with anything past that (ring, time, ...)
+    riding along as additional prototype/CompressedVector fields, same
+    "Float precision=single" encoding, no special handling needed since
+    _iter_data_packets already generalizes over an arbitrary field list.
+    A column that's entirely NaN (see node.py's EXTRA_POINT_FIELDS
+    fallback) still gets written -- a reader sees NaN values with a
+    (0.0, 0.0) bound, self-explanatory as "not really populated" rather
+    than silently dropped.
+
+    progress_cb (optional): called with a real (not estimated) 0.0-1.0
+    fraction of the logical output written so far, roughly every ~4MB --
+    see _PagedWriter's own docstring for why that's cheap enough to call
+    unthrottled.
+
+    metadata (all optional) may include: station_name, description,
+    sensor_vendor, sensor_model, sensor_serial, acquisition_start_unix,
+    acquisition_end_unix (float unix timestamps -- defaults to now/now
+    if omitted), coordinate_metadata (free text, e.g. a note on the
+    output frame/units).
+
+    Pose is written as identity (no rotation, no translation) -- points
+    is expected to already be in scan_aggregator's own output_frame (see
+    _transform_and_accumulate), the same convention write_pcd's own
+    output uses, so there is no separate scan-to-world transform to
+    record here.
+    """
+    n = points.shape[0]
+    w = E57StreamWriter(path, field_names, metadata, progress_cb=progress_cb, expected_points=n)
+    step = 1_000_000
+    for start in range(0, max(n, 1), step):
+        chunk = points[start:start + step]
+        if chunk.shape[0]:
+            w.append([chunk[:, i] for i in range(len(field_names))])
+    w.close()
 
 
 def read_pcd_points(path: str) -> tuple[np.ndarray, tuple[str, ...]]:

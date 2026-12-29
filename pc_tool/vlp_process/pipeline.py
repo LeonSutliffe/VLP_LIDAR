@@ -19,25 +19,61 @@ VLP_POSITION_PORT = 8308
 _DEFAULT_CUT = object()
 
 
+# Packets decoded at a time. A scan of any length is processed this many
+# packets at once, so memory use stays flat (about 250 MB at most) whether
+# the scan is 30 seconds or an hour. ~10 s of single return data, ~5 s dual.
+CHUNK_PACKETS = 8000
+
+
 @dataclass
 class RawScan:
+    """A scan on disk. load() reads only the small things (header, encoder,
+    each packet's two times and where it sits in the file); the 1206-byte
+    packets themselves are read from the file when they are decoded."""
     path: str = ""
     header: dict = field(default_factory=dict)
     footer: dict | None = None
-    packets: np.ndarray = None          # (N,1206) uint8
+    vlp_offset: np.ndarray = None       # (N,) int64, file offset of each VLP packet
+    vlp_ts: np.ndarray = None           # (N,) uint32, the packet's own VLP timestamp
+    vlp_mode: np.ndarray = None         # (N,) uint8, return mode byte
     arrival_us: np.ndarray = None       # (N,) pcap time
     enc_t_us: np.ndarray = None
     enc_counts: np.ndarray = None
     events: list = field(default_factory=list)
 
+    @property
+    def n_packets(self) -> int:
+        return 0 if self.vlp_offset is None else int(len(self.vlp_offset))
+
+    def read_packets(self, idx) -> np.ndarray:
+        """(len(idx), 1206) uint8 for the given packet numbers."""
+        idx = np.asarray(idx, dtype=np.int64)
+        if idx.size == 0:
+            return np.zeros((0, vlp16.PACKET_LEN), dtype=np.uint8)
+        offs = self.vlp_offset[idx]
+        mm = np.memmap(self.path, dtype=np.uint8, mode="r")
+        try:
+            return np.asarray(mm[offs[:, None] + np.arange(vlp16.PACKET_LEN)[None, :]])
+        finally:
+            del mm
+
+    @property
+    def packets(self) -> np.ndarray:
+        """Every packet at once. Only for small scans and tests: long scans
+        go through Processing, which reads them in chunks."""
+        return self.read_packets(np.arange(self.n_packets))
+
 
 def load(path: str) -> RawScan:
     scan = RawScan(path=path)
-    pk, arr, et, ec = [], [], [], []
+    off, ts, mode, arr, et, ec = [], [], [], [], [], []
     with open(path, "rb") as f:
         for rec in read_udp_records(f):
             if rec.dst_port == VLP_DATA_PORT and len(rec.payload) == vlp16.PACKET_LEN:
-                pk.append(rec.payload)
+                off.append(rec.offset)
+                p = rec.payload
+                ts.append(p[1200] | p[1201] << 8 | p[1202] << 16 | p[1203] << 24)
+                mode.append(p[1204])
                 arr.append(rec.t_us)
             elif rec.dst_port == records.HEAD_PORT:
                 parsed = records.parse(rec.payload)
@@ -53,7 +89,9 @@ def load(path: str) -> RawScan:
                     scan.footer = body
                 elif rtype == records.EVENT:
                     scan.events.append((rec.t_us, *body))
-    scan.packets = np.frombuffer(b"".join(pk), dtype=np.uint8).reshape(-1, vlp16.PACKET_LEN)
+    scan.vlp_offset = np.array(off, dtype=np.int64)
+    scan.vlp_ts = np.array(ts, dtype=np.uint32)
+    scan.vlp_mode = np.array(mode, dtype=np.uint8)
     scan.arrival_us = np.array(arr, dtype=np.float64)
     scan.enc_t_us = np.array(et, dtype=np.float64)
     scan.enc_counts = np.array(ec, dtype=np.int64)
@@ -73,76 +111,141 @@ class Result:
     xyz_sensor: np.ndarray = None    # (N,3) sensor frame, kept only when asked (calibration)
 
 
+_MODE_NAMES = {vlp16.RETURN_STRONGEST: "strongest", vlp16.RETURN_LAST: "last", vlp16.RETURN_DUAL: "dual"}
+
+
+class Processing:
+    """One scan turned into world-frame points, a chunk at a time.
+
+        proc = Processing(scan, mount)
+        for chunk in proc.chunks():   # Result per CHUNK_PACKETS packets
+            ...
+        proc.stats                    # complete once the loop has finished
+
+    The clock fit and the encoder curve use the whole scan (they are small),
+    so cutting the scan into chunks changes nothing in the points.
+
+    bottom_cut: (start, end) VLP azimuth window to drop, None for no cut,
+    default = filters.default_bottom_cut(). packet_step > 1 decodes only
+    every Nth packet (quick preview)."""
+
+    def __init__(self, scan: RawScan, mount: dict | None = None, min_range: float = 0.4,
+                 max_range: float = 120.0, bottom_cut=_DEFAULT_CUT, packet_step: int = 1,
+                 keep_sensor: bool = False, chunk_packets: int | None = None):
+        if scan.n_packets == 0:
+            raise ValueError("scan has no VLP-16 data packets")
+        if len(scan.enc_t_us) < 2:
+            raise ValueError("scan has fewer than 2 encoder samples")
+        m = dict(DEFAULT_MOUNT)
+        m.update({k: v for k, v in (mount or {}).items() if k in DEFAULT_MOUNT})
+        self.scan, self.mount = scan, m
+        self.min_range, self.max_range = min_range, max_range
+        self.bottom_cut = filters.default_bottom_cut() if bottom_cut is _DEFAULT_CUT else bottom_cut
+        self.keep_sensor = keep_sensor
+        self.packet_step = max(1, int(packet_step))
+        self.chunk_packets = max(1, int(chunk_packets or CHUNK_PACKETS))
+
+        modes, counts = np.unique(scan.vlp_mode, return_counts=True)
+        self.mode = int(modes[np.argmax(counts)])
+        self.t_vlp = vlp16.unwrap_hour(scan.vlp_ts)
+        # Arrival is after the packet's last firing; compare like with like.
+        self.fit = clockfit.fit(scan.arrival_us - vlp16.packet_span_us(self.mode), self.t_vlp)
+
+        cpr = float(scan.header.get("encoder_counts_per_rev", 16384))
+        sign = float(scan.header.get("encoder_sign", 1))
+        c0 = scan.header.get("start_counts", int(scan.enc_counts[0]))
+        self.head_deg_samples = sign * (scan.enc_counts - c0) * 360.0 / cpr
+        self.selected = np.arange(0, scan.n_packets, self.packet_step)
+
+        turned = float(self.head_deg_samples.max() - self.head_deg_samples.min())
+        self.stats = {
+            "packets": scan.n_packets,
+            "packet_step": self.packet_step,
+            "return_mode": _MODE_NAMES.get(self.mode, hex(self.mode)),
+            "points": 0,
+            "points_decoded": 0,
+            "points_outside_encoder_range": 0,
+            "points_bottom_cut": 0,
+            "bottom_cut_deg": list(self.bottom_cut) if self.bottom_cut else None,
+            "clock_fit_residual_us": round(self.fit.residual_us, 2),
+            "clock_drift_ppm": round(self.fit.drift * 1e6, 3),
+            "head_turned_deg": round(turned, 2),
+            "turns": round(turned / 360.0, 2),
+            "duration_s": round(float(scan.enc_t_us[-1] - scan.enc_t_us[0]) / 1e6, 2),
+            "mount": m,
+            "chunks": 0,
+        }
+
+    @property
+    def n_chunks(self) -> int:
+        return -(-len(self.selected) // self.chunk_packets)
+
+    def chunks(self, progress=None):
+        """Yields one Result per chunk (each with the running stats).
+        progress: callable(0..1, text), 1 = last chunk decoded."""
+        say = progress or (lambda f, t="": None)
+        scan, m, st = self.scan, self.mount, self.stats
+        for k in ("points", "points_decoded", "points_outside_encoder_range", "points_bottom_cut", "chunks"):
+            st[k] = 0
+        t0 = scan.enc_t_us[0]
+        mount_xyz = (m["mount_x"], m["mount_y"], m["mount_z"])
+        mount_rpy = tuple(math.radians(m[k]) for k in ("mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg"))
+        n_sel = len(self.selected)
+        for start in range(0, n_sel, self.chunk_packets):
+            idx = self.selected[start:start + self.chunk_packets]
+            pk = vlp16.parse_packets(scan.read_packets(idx))
+            pts = vlp16.decode(pk, self.t_vlp[idx], min_range=self.min_range,
+                               max_range=self.max_range, mode=self.mode)
+            del pk
+            t_p4 = self.fit.to_p4(pts.t_vlp_us)
+            inside = (t_p4 >= scan.enc_t_us[0]) & (t_p4 <= scan.enc_t_us[-1])
+            keep_cut = filters.bottom_cut_keep(pts.azimuth_deg, self.bottom_cut)
+            keep = inside & keep_cut
+            st["points_decoded"] += int(inside.size)
+            st["points_outside_encoder_range"] += int((~inside).sum())
+            st["points_bottom_cut"] += int((inside & ~keep_cut).sum())
+
+            head_deg = np.interp(t_p4[keep], scan.enc_t_us, self.head_deg_samples)
+            xyz = sensor_to_world(pts.xyz[keep], np.radians(head_deg), mount_xyz, mount_rpy)
+            st["points"] += int(xyz.shape[0])
+            st["chunks"] += 1
+            res = Result(xyz, pts.intensity[keep], pts.ring[keep], head_deg, st,
+                         azimuth_deg=pts.azimuth_deg[keep], return_idx=pts.return_idx[keep],
+                         t_s=(t_p4[keep] - t0) / 1e6,
+                         xyz_sensor=pts.xyz[keep] if self.keep_sensor else None)
+            del pts, t_p4
+            say(min(1.0, (start + len(idx)) / n_sel), "decoding")
+            yield res
+
+
+def concat(parts: list[Result], stats: dict) -> Result:
+    """All chunks as one Result (for small jobs: preview, calibration, tests)."""
+    def cat(name):
+        arrs = [getattr(p, name) for p in parts]
+        return None if arrs[0] is None else np.concatenate(arrs)
+    if not parts:
+        e = np.zeros((0, 3))
+        return Result(e, np.zeros(0, np.float32), np.zeros(0, np.uint8), np.zeros(0), stats,
+                      azimuth_deg=np.zeros(0, np.float32), return_idx=np.zeros(0, np.uint8), t_s=np.zeros(0))
+    return Result(cat("xyz"), cat("intensity"), cat("ring"), cat("head_deg"), stats,
+                  azimuth_deg=cat("azimuth_deg"), return_idx=cat("return_idx"), t_s=cat("t_s"),
+                  xyz_sensor=cat("xyz_sensor"))
+
+
 def process(scan: RawScan, mount: dict | None = None, min_range: float = 0.4,
             max_range: float = 120.0, only_full_speed: bool = False,
             bottom_cut=_DEFAULT_CUT, packet_step: int = 1, keep_sensor: bool = False,
             progress=None) -> Result:
-    """bottom_cut: (start, end) VLP azimuth window to drop, None for no cut,
-    default = filters.default_bottom_cut(). packet_step > 1 decodes only
-    every Nth packet (quick preview). progress: callable(0..1, text)."""
+    """Whole scan in memory at once. Fine for previews (packet_step) and
+    calibration scans; long scans should use Processing(...).chunks().
+    progress: callable(0..1, text)."""
     say = progress or (lambda f, t="": None)
-    if scan.packets is None or len(scan.packets) == 0:
-        raise ValueError("scan has no VLP-16 data packets")
-    if len(scan.enc_t_us) < 2:
-        raise ValueError("scan has fewer than 2 encoder samples")
-    m = dict(DEFAULT_MOUNT)
-    m.update({k: v for k, v in (mount or {}).items() if k in DEFAULT_MOUNT})
-    if bottom_cut is _DEFAULT_CUT:
-        bottom_cut = filters.default_bottom_cut()
-
     say(0.05, "fitting clocks")
-    pk = vlp16.parse_packets(scan.packets)
-    mode = vlp16.return_mode(pk)
-    t_vlp = vlp16.unwrap_hour(pk["ts"])
-    # Arrival is after the packet's last firing; compare like with like.
-    fit = clockfit.fit(scan.arrival_us - vlp16.packet_span_us(mode), t_vlp)
-
-    say(0.15, "decoding")
-    sel = slice(None, None, max(1, int(packet_step)))
-    pts = vlp16.decode(pk[sel], t_vlp[sel], min_range=min_range, max_range=max_range)
-    t_p4 = fit.to_p4(pts.t_vlp_us)
-
-    cpr = float(scan.header.get("encoder_counts_per_rev", 16384))
-    sign = float(scan.header.get("encoder_sign", 1))
-    c0 = scan.header.get("start_counts", int(scan.enc_counts[0]))
-    head_deg_samples = sign * (scan.enc_counts - c0) * 360.0 / cpr
-
-    say(0.45, "deskewing")
-    inside = (t_p4 >= scan.enc_t_us[0]) & (t_p4 <= scan.enc_t_us[-1])
-    n_decoded = int(inside.size)
-    n_outside = int((~inside).sum())
-    keep_cut = filters.bottom_cut_keep(pts.azimuth_deg, bottom_cut)
-    n_cut = int((inside & ~keep_cut).sum())
-    keep = inside & keep_cut
-
-    head_deg = np.interp(t_p4[keep], scan.enc_t_us, head_deg_samples)
-    say(0.6, "transforming")
-    xyz = sensor_to_world(pts.xyz[keep], np.radians(head_deg),
-                          (m["mount_x"], m["mount_y"], m["mount_z"]),
-                          tuple(math.radians(m[k]) for k in ("mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg")))
-    turned = float(head_deg_samples.max() - head_deg_samples.min())
-    stats = {
-        "packets": int(len(pk)),
-        "packet_step": int(max(1, packet_step)),
-        "return_mode": {vlp16.RETURN_STRONGEST: "strongest", vlp16.RETURN_LAST: "last",
-                        vlp16.RETURN_DUAL: "dual"}.get(mode, hex(mode)),
-        "points": int(xyz.shape[0]),
-        "points_decoded": n_decoded,
-        "points_outside_encoder_range": n_outside,
-        "points_bottom_cut": n_cut,
-        "bottom_cut_deg": list(bottom_cut) if bottom_cut else None,
-        "clock_fit_residual_us": round(fit.residual_us, 2),
-        "clock_drift_ppm": round(fit.drift * 1e6, 3),
-        "head_turned_deg": round(turned, 2),
-        "turns": round(turned / 360.0, 2),
-        "duration_s": round(float(scan.enc_t_us[-1] - scan.enc_t_us[0]) / 1e6, 2),
-        "mount": m,
-    }
+    proc = Processing(scan, mount, min_range=min_range, max_range=max_range,
+                      bottom_cut=bottom_cut, packet_step=packet_step, keep_sensor=keep_sensor)
+    parts = list(proc.chunks(progress=lambda f, t="": say(0.15 + 0.55 * f, t)))
     say(0.7, "done")
-    return Result(xyz, pts.intensity[keep], pts.ring[keep], head_deg, stats,
-                  azimuth_deg=pts.azimuth_deg[keep], return_idx=pts.return_idx[keep],
-                  t_s=(t_p4[keep] - scan.enc_t_us[0]) / 1e6,
-                  xyz_sensor=pts.xyz[keep] if keep_sensor else None)
+    return concat(parts, proc.stats)
 
 
 def load_mount(path: str | None) -> dict:

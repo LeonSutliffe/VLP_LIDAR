@@ -98,37 +98,63 @@ def next_free(path: str) -> str:
 
 # ---------------------------------------------------------------- converting
 
-def write_outputs(res: pipeline.Result, scan: pipeline.RawScan, targets: dict, info: dict, progress=None) -> dict:
-    from .writers.e57 import write_e57
-    from .writers.pcd import write_pcd
+def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: dict, info: dict,
+                  progress=None) -> dict:
+    """Decode the scan a chunk at a time and stream every chunk into every
+    target at once, so memory use doesn't grow with scan length. info gets
+    the final stats added once the last chunk is in."""
+    from .writers.e57 import E57StreamWriter
+    from .writers.laz import LazStreamWriter
+    from .writers.pcd import PcdStreamWriter
 
     say = progress or (lambda f, t="": None)
-    written = {}
-    n = len(targets)
-    for i, (fmt, path) in enumerate(targets.items()):
-        say(0.7 + 0.3 * i / max(n, 1), f"writing {fmt.upper()}")
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        tmp = path + ".part"
-        if fmt == "pcd":
-            pts = np.column_stack([res.xyz, res.intensity]).astype(np.float32)
-            write_pcd(tmp, pts, ("x", "y", "z", "intensity"))
-        elif fmt == "e57":
-            pts = np.column_stack([res.xyz, res.intensity]).astype(np.float32)
-            meta = {"description": "VLP_LIDAR scan", "station_name": scan.header.get("scan_name", "scan"),
-                    "sensor_vendor": "Velodyne", "sensor_model": "VLP-16",
-                    "coordinate_metadata": "metres; origin on the head's turning axis, Z up, X = head direction at scan start",
-                    "extra_string_fields": {"vlpLidarScanInfoJson": json.dumps(info, default=str)}}
-            write_e57(tmp, pts, metadata=meta)
-        elif fmt in ("laz", "las"):
-            from .writers.laz import write_laz
-            tmp = path + ".part." + fmt   # laspy picks compression from the extension
-            write_laz(tmp, res.xyz, res.intensity, ring=res.ring, return_idx=res.return_idx,
-                      t_s=res.t_s, dual=res.stats.get("return_mode") == "dual", info=info)
-        else:
-            raise ValueError(f"unknown format {fmt!r}")
-        os.replace(tmp, path)
-        written[fmt] = path
-    return written
+    dual = proc.stats.get("return_mode") == "dual"
+    writers, tmps = {}, {}
+    try:
+        for fmt, path in targets.items():
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            tmp = path + ".part"
+            if fmt == "pcd":
+                writers[fmt] = PcdStreamWriter(tmp, ("x", "y", "z", "intensity"))
+            elif fmt == "e57":
+                meta = {"description": "VLP_LIDAR scan", "station_name": scan.header.get("scan_name", "scan"),
+                        "sensor_vendor": "Velodyne", "sensor_model": "VLP-16",
+                        "coordinate_metadata": "metres; origin on the head's turning axis, Z up, X = head direction at scan start"}
+                writers[fmt] = E57StreamWriter(tmp, metadata=meta)
+            elif fmt in ("laz", "las"):
+                tmp = path + ".part." + fmt   # laspy picks compression from the extension
+                writers[fmt] = LazStreamWriter(tmp, dual=dual, info=info)
+            else:
+                raise ValueError(f"unknown format {fmt!r}")
+            tmps[fmt] = tmp
+
+        label = "converting" if writers else "decoding"
+        for res in proc.chunks(progress=lambda f, t="": say(0.05 + 0.9 * f, f"{label} ({proc.stats['chunks']}/{proc.n_chunks})")):
+            for fmt, w in writers.items():
+                if fmt in ("pcd", "e57"):
+                    w.append([res.xyz[:, 0], res.xyz[:, 1], res.xyz[:, 2], res.intensity])
+                else:
+                    w.append(res.xyz, res.intensity, ring=res.ring, return_idx=res.return_idx, t_s=res.t_s)
+            del res
+
+        info["stats"] = proc.stats
+        say(0.96, "finishing files")
+        written = {}
+        for fmt, w in list(writers.items()):
+            if fmt == "e57":
+                w.close({"extra_string_fields": {"vlpLidarScanInfoJson": json.dumps(info, default=str)}})
+            elif fmt == "pcd":
+                w.close()
+            else:
+                w.close(info)
+            del writers[fmt]
+            os.replace(tmps[fmt], targets[fmt])
+            written[fmt] = targets[fmt]
+        return written
+    except BaseException:
+        for w in writers.values():
+            w.abort()
+        raise
 
 
 def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=None) -> dict:
@@ -156,11 +182,12 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
             report["calibration_record"] = rec
             mountmod.write_calibration(os.path.join(scan_dir, CAL_RESULT_FILE), rec)
     else:
-        res = pipeline.process(scan, mount, progress=say)
-        info = {"header": scan.header, "stats": res.stats, "mount_source": source,
-                "tool": f"vlp_process {__version__}"}
-        report.update({"kind": "scan", "stats": res.stats})
-        report["outputs"] = write_outputs(res, scan, targets, info, progress=say)
+        say(0.02, "fitting clocks")
+        proc = pipeline.Processing(scan, mount)
+        info = {"header": scan.header, "mount_source": source, "tool": f"vlp_process {__version__}"}
+        report["kind"] = "scan"
+        report["outputs"] = write_outputs(proc, scan, targets, info, progress=say)
+        report["stats"] = proc.stats
     report["seconds"] = round(time.time() - t0, 1)
     if scan.footer is None:
         report["warning"] = "scan has no footer (power lost mid-scan?); processed what was recorded"
@@ -177,7 +204,7 @@ def preview(pcap: str, app_mount: dict | None = None, max_points: int = 600_000)
     """Low-res cloud for the preview pane: decodes every Nth packet."""
     scan = pipeline.load(pcap)
     m, source = mountmod.resolve(scan.header, os.path.dirname(os.path.abspath(pcap)), app_mount)
-    n_pk = len(scan.packets)
+    n_pk = scan.n_packets
     est = n_pk * 300  # ~ points per packet that survive
     step = max(1, int(np.ceil(est / max_points)))
     res = pipeline.process(scan, m, packet_step=step)

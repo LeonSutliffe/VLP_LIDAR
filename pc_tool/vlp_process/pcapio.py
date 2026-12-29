@@ -26,6 +26,7 @@ class UdpRecord:
     src_port: int
     dst_port: int
     payload: bytes
+    offset: int = -1   # where the payload starts in the file
 
 
 def read_udp_records(f: BinaryIO) -> Iterator[UdpRecord]:
@@ -43,6 +44,7 @@ def read_udp_records(f: BinaryIO) -> Iterator[UdpRecord]:
     if linktype != LINKTYPE_ETHERNET:
         raise ValueError(f"unsupported pcap link type {linktype}")
     rec_hdr = struct.Struct(endian + "IIII")
+    pos = 24
     while True:
         h = f.read(16)
         if len(h) < 16:
@@ -51,13 +53,16 @@ def read_udp_records(f: BinaryIO) -> Iterator[UdpRecord]:
         frame = f.read(incl_len)
         if len(frame) < incl_len:
             return  # truncated tail
+        frame_pos = pos + 16
+        pos = frame_pos + incl_len
         if incl_len < FRAME_HDR or frame[12:14] != b"\x08\x00" or frame[23] != 17:
             continue  # not IPv4/UDP
         ihl = (frame[14] & 0x0F) * 4
         udp = ETH_HDR + ihl
         src_port, dst_port, ulen = struct.unpack(">HHH", frame[udp:udp + 6])
         payload = frame[udp + UDP_HDR: udp + max(ulen, UDP_HDR)]
-        yield UdpRecord(ts_sec * 1_000_000 + ts_usec, frame[26:30], src_port, dst_port, payload)
+        yield UdpRecord(ts_sec * 1_000_000 + ts_usec, frame[26:30], src_port, dst_port, payload,
+                        frame_pos + udp + UDP_HDR)
 
 
 def _ip_checksum(hdr: bytes) -> int:

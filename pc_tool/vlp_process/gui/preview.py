@@ -34,7 +34,7 @@ class _Loader(QObject):
             from .. import pipeline
             scan = pipeline.load(pcap)
             m, source = mountmod.resolve(scan.header, os.path.dirname(os.path.abspath(pcap)), app_mount)
-            step = max(1, int(np.ceil(len(scan.packets) * 300 / 600_000)))
+            step = max(1, int(np.ceil(scan.n_packets * 300 / 600_000)))
             res = pipeline.process(scan, m, packet_step=step, bottom_cut=None)
             info = dict(res.stats, mount_source=source, header=scan.header, footer=scan.footer)
             self.done.emit(req, res.xyz.astype(np.float32), res.intensity, res.azimuth_deg, info)

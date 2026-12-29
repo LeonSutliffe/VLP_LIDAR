@@ -51,9 +51,23 @@ is vectorised numpy so a scan takes seconds, not minutes.
 
 ### 3.1 Read
 Plain pcap reader (no Wireshark/dpkt dependency needed; pcap is a 24-byte
-header plus 16-byte record headers). `numpy.frombuffer` over the whole
-file, split by UDP port. Truncated last record (power cut) is tolerated;
-the missing footer is reported, not fatal.
+header plus 16-byte record headers), split by UDP port. Truncated last
+record (power cut) is tolerated; the missing footer is reported, not fatal.
+
+**Long scans (2026-12-29):** scans run for minutes (several turns, e.g.
+5 min at 4 RPM, dual return = ~110 M points), so nothing holds the whole
+scan in memory. The read pass keeps only small things: header, encoder
+samples, and per VLP packet its arrival time, own timestamp, return mode
+and file offset. The clock fit and encoder curve use all of those (they
+are tiny). Packets are then read from the file `CHUNK_PACKETS` (8000) at
+a time, decoded, deskewed and streamed into every output writer at once
+(`pipeline.Processing.chunks()`, `convert.write_outputs`). PCD writes its
+points to a side file and puts the header (point count) in front at the
+end; E57 writes page 0 as zeros and patches its header and CRC at the end
+(the XML already goes last); LAZ uses laspy's chunked writer and adds the
+final stats as an extended VLR (record 2). Measured on a synthetic 5 min
+dual-return scan: 113 M points, PCD + E57 + LAZ together in 60 s with
+650 MB peak memory. Chunking gives bit-identical points (tests/test_chunks.py).
 
 ### 3.2 Decode VLP-16
 - 12 blocks x 32 returns per packet, azimuth per block, 2-byte distance
