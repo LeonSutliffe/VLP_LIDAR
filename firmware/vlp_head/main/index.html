@@ -139,6 +139,7 @@
       <label>Subnet mask</label><input id="sta_mask" inputmode="decimal" placeholder="255.255.255.0">
       <div id="wifist" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveWifi()">Save WiFi</button>
+      <div id="wifimsg" style="font-size:13px;margin-top:6px"></div>
       <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
       <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveHotspot()">Save hotspot password</button>
@@ -188,7 +189,7 @@ async function save() {
                                     rpm:parseFloat($('rpm').value), duration_s:parseInt($('duration_s').value)});
   toast(r.message);
 }
-async function saveWifi() { const r = await post('settings', {wifi_ssid:$('wifi_ssid').value, wifi_pass:$('wifi_pass').value, sta_ip:$('sta_ip').value.trim(), sta_gw:$('sta_gw').value.trim(), sta_mask:$('sta_mask').value.trim()}); toast(r.message); }
+async function saveWifi() { const r = await post('settings', {wifi_ssid:$('wifi_ssid').value, wifi_pass:$('wifi_pass').value, sta_ip:$('sta_ip').value.trim(), sta_gw:$('sta_gw').value.trim(), sta_mask:$('sta_mask').value.trim()}); toast(r.message); $('wifimsg').textContent = r.message || ''; $('wifimsg').style.color = r.ok ? 'var(--dim)' : '#f66'; }
 async function saveHotspot() {
   const v = $('ap_pass').value;
   if (!v) return toast('Type a new hotspot password first');
