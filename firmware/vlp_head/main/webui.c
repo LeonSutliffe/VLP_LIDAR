@@ -10,6 +10,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/ip4_addr.h"
 #include "sdkconfig.h"
@@ -57,18 +58,67 @@ static void apply_static_ip(void)
     esp_netif_set_dns_info(s_sta_if, ESP_NETIF_DNS_MAIN, &dns);
 }
 
+// Home WiFi state for the phone page: "" = not set up.
+static char s_sta_state[64] = "";
+const char *webui_sta_state(void) { return s_sta_state; }
+
+static const char *reason_text(uint8_t r)
+{
+    switch (r) {
+    case WIFI_REASON_NO_AP_FOUND:
+        return "network not found (it must be 2.4 GHz)";
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+        return "network found, but its security type isn't supported";
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+        return "signal too weak";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_802_1X_AUTH_FAILED:
+        return "wrong password?";
+    case WIFI_REASON_ASSOC_FAIL:
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_ASSOC_EXPIRE:
+        return "router didn't answer";
+    case WIFI_REASON_BEACON_TIMEOUT:
+        return "lost the signal";
+    default:
+        return NULL;
+    }
+}
+
+// Retry the home WiFi with growing gaps. Retrying at once, forever, keeps the
+// shared radio scanning other channels, and the hotspot (the only way to fix
+// wrong details) stops answering.
+static esp_timer_handle_t s_retry;
+static int s_fails;
+
+static void retry_cb(void *arg) { esp_wifi_connect(); }
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED && s_static.ip.addr) {
-        apply_static_ip();
-        return;
-    }
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        snprintf(s_sta_state, sizeof(s_sta_state), "joined, getting address");
+        if (s_static.ip.addr) apply_static_ip();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *d = data;
         s_sta_ip[0] = 0;
-        esp_wifi_connect();
+        s_fails++;
+        static const int gaps_s[] = {2, 5, 10, 30, 60};
+        int n = s_fails - 1 < 4 ? s_fails - 1 : 4;
+        const char *why = reason_text(d->reason);
+        if (why) snprintf(s_sta_state, sizeof(s_sta_state), "not connected: %s", why);
+        else snprintf(s_sta_state, sizeof(s_sta_state), "not connected (reason %u)", d->reason);
+        ESP_LOGW(TAG, "home WiFi %.*s: %s (reason %u, rssi %d), retry in %d s", (int)d->ssid_len, (char *)d->ssid,
+                 why ? why : "disconnected", d->reason, d->rssi, gaps_s[n]);
+        esp_timer_stop(s_retry);
+        esp_timer_start_once(s_retry, (uint64_t)gaps_s[n] * 1000000);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = data;
+        s_fails = 0;
         snprintf(s_sta_ip, sizeof(s_sta_ip), IPSTR, IP2STR(&e->ip_info.ip));
+        snprintf(s_sta_state, sizeof(s_sta_state), "connected, %s", s_sta_ip);
         ESP_LOGI(TAG, "home WiFi address %s", s_sta_ip);
     }
 }
@@ -85,9 +135,14 @@ static const char *static_ip_check(const char *ip_s, const char *gw_s, const cha
     if (!ip4addr_aton(ip_s, &a) || a.addr == 0) return "Static IP is not a valid address";
     i.ip.addr = a.addr;
     if (mask_s[0]) {
-        if (!ip4addr_aton(mask_s, &a)) return "Subnet mask is not valid";
+        // Also take "/24" or "24".
+        const char *p = mask_s[0] == '/' ? mask_s + 1 : mask_s;
+        char *end;
+        long bits = strtol(p, &end, 10);
+        if (*p && *end == 0 && bits >= 1 && bits <= 32) a.addr = lwip_htonl(bits == 32 ? 0xFFFFFFFFu : ~(0xFFFFFFFFu >> bits));
+        else if (!ip4addr_aton(mask_s, &a)) return "Subnet mask is not valid (use 255.255.255.0)";
         uint32_t m = lwip_ntohl(a.addr);
-        if (m == 0 || (~m & (~m + 1)) != 0) return "Subnet mask is not valid";
+        if (m == 0 || (~m & (~m + 1)) != 0) return "Subnet mask is not valid (use 255.255.255.0)";
         i.netmask.addr = a.addr;
     } else {
         i.netmask.addr = lwip_htonl(0xFFFFFF00u);
@@ -107,7 +162,7 @@ static const char *static_ip_check(const char *ip_s, const char *gw_s, const cha
     uint32_t ap = lwip_ntohl(ipaddr_addr(VLP_AP_IP_STR));
     // Clash if either network contains the other's addresses.
     if ((eth & m) == (ip & m) || (ip & 0xFFFFFF00u) == (eth & 0xFFFFFF00u))
-        return "Static IP clashes with the lidar network (" CONFIG_VLP_ETH_IP ")";
+        return "That address and mask overlap the lidar network (" CONFIG_VLP_ETH_IP "). Use mask 255.255.255.0";
     if ((ap & m) == (ip & m) || (ip & 0xFFFFFF00u) == (ap & 0xFFFFFF00u))
         return "Static IP clashes with the scanner hotspot (" VLP_AP_IP_STR ")";
     if (out) *out = i;
@@ -131,6 +186,8 @@ static esp_err_t wifi_start(const vlp_settings_t *c)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t err = esp_wifi_init(&cfg);
     if (err != ESP_OK) return err;
+    const esp_timer_create_args_t rt = {.callback = retry_cb, .name = "sta_retry"};
+    esp_timer_create(&rt, &s_retry);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
     wifi_config_t ap = {0};
@@ -146,6 +203,9 @@ static esp_err_t wifi_start(const vlp_settings_t *c)
         wifi_config_t sta = {0};
         strncpy((char *)sta.sta.ssid, c->wifi_ssid, sizeof(sta.sta.ssid) - 1);
         strncpy((char *)sta.sta.password, c->wifi_pass, sizeof(sta.sta.password) - 1);
+        sta.sta.pmf_cfg.capable = true;               // WPA2/WPA3 mixed routers
+        sta.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;      // WPA3-only routers
+        snprintf(s_sta_state, sizeof(s_sta_state), "connecting");
         esp_wifi_set_config(WIFI_IF_STA, &sta);
     }
     err = esp_wifi_start();
@@ -267,6 +327,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "lidar_link", vlp_rx_link_up());
     cJSON_AddBoolToObject(j, "clock_set", clock_epoch_s() != 0);
     cJSON_AddStringToObject(j, "home_wifi_ip", s_sta_ip);
+    cJSON_AddStringToObject(j, "home_wifi_state", s_sta_state);
     cJSON_AddStringToObject(j, "project", c.project);
     cJSON_AddStringToObject(j, "scan_name", c.scan_name);
     cJSON_AddNumberToObject(j, "rpm", c.rpm);
@@ -302,8 +363,14 @@ static esp_err_t h_settings(httpd_req_t *r)
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "rpm"))) c.rpm = (float)v->valuedouble;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "duration_s"))) c.duration_s = (uint32_t)v->valuedouble;
     bool wifi_changed = cJSON_GetObjectItem(j, "wifi_ssid") != NULL;
+    char old_ssid[sizeof(c.wifi_ssid)];
+    memcpy(old_ssid, c.wifi_ssid, sizeof(old_ssid));
     copy_str(j, "wifi_ssid", c.wifi_ssid, sizeof(c.wifi_ssid));
-    copy_str(j, "wifi_pass", c.wifi_pass, sizeof(c.wifi_pass));
+    // The page never shows the saved password, so blank = keep it, unless the
+    // network name changed (then blank = an open network).
+    char pass[sizeof(c.wifi_pass)] = "";
+    copy_str(j, "wifi_pass", pass, sizeof(pass));
+    if (pass[0] || strcmp(old_ssid, c.wifi_ssid) != 0) memcpy(c.wifi_pass, pass, sizeof(pass));
     copy_str(j, "sta_ip", c.sta_ip, sizeof(c.sta_ip));
     copy_str(j, "sta_gw", c.sta_gw, sizeof(c.sta_gw));
     copy_str(j, "sta_mask", c.sta_mask, sizeof(c.sta_mask));

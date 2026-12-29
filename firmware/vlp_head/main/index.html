@@ -133,10 +133,11 @@
         <div id="advmsg" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
       </details>
       <label>Home WiFi name (optional)</label><input id="wifi_ssid">
-      <label>Home WiFi password</label><input id="wifi_pass" type="password">
+      <label>Home WiFi password</label><input id="wifi_pass" type="password" placeholder="blank = keep saved password">
       <label>Static IP (blank = automatic)</label><input id="sta_ip" inputmode="decimal" placeholder="automatic (DHCP)">
       <label>Gateway</label><input id="sta_gw" inputmode="decimal" placeholder="blank = x.x.x.1">
       <label>Subnet mask</label><input id="sta_mask" inputmode="decimal" placeholder="255.255.255.0">
+      <div id="wifist" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveWifi()">Save WiFi</button>
       <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
       <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
@@ -251,6 +252,7 @@ async function refresh() {
     drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
+    $('wifist').textContent = s.home_wifi_state ? `Home WiFi: ${s.home_wifi_state}` : '';
     updStatus(s);
     if (!loaded) {
       for (const k of ['project','scan_name','rpm','duration_s','wifi_ssid','sta_ip','sta_gw','sta_mask']) $(k).value = s[k];
