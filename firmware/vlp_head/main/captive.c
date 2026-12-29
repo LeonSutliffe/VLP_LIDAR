@@ -102,27 +102,40 @@ void captive_init(esp_netif_t *ap_netif)
 }
 
 // ---------- HTTP: unknown page on the hotspot -> phone page ----------
-static bool req_on_hotspot(httpd_req_t *r)
+// IPv4 address of a socket end, also when seen through an IPv6 socket.
+static bool sock_ip4(int fd, bool local, uint32_t *ip)
 {
     struct sockaddr_storage ss;
     socklen_t sl = sizeof(ss);
-    if (getsockname(httpd_req_to_sockfd(r), (struct sockaddr *)&ss, &sl) != 0) return false;
-    uint32_t ip;
+    int rc = local ? getsockname(fd, (struct sockaddr *)&ss, &sl) : getpeername(fd, (struct sockaddr *)&ss, &sl);
+    if (rc != 0) return false;
     if (ss.ss_family == AF_INET) {
-        ip = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr);
-    } else if (ss.ss_family == AF_INET6) {                  // IPv4 seen through an IPv6 socket
-        const uint32_t *w = ((struct sockaddr_in6 *)&ss)->sin6_addr.un.u32_addr;
-        if (w[0] != 0 || w[1] != 0 || w[2] != htonl(0xFFFF)) return false;
-        ip = ntohl(w[3]);
-    } else {
-        return false;
+        *ip = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr);
+        return true;
     }
-    return ip == AP_IP;
+    if (ss.ss_family == AF_INET6) {                         // ::ffff:a.b.c.d
+        const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
+        static const uint8_t pre[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+        if (memcmp(b, pre, 12) != 0) return false;
+        *ip = ((uint32_t)b[12] << 24) | (b[13] << 16) | (b[14] << 8) | b[15];
+        return true;
+    }
+    return false;
+}
+
+// True for a connection that came in over the scanner's own hotspot.
+static bool req_on_hotspot(httpd_req_t *r)
+{
+    int fd = httpd_req_to_sockfd(r);
+    uint32_t ip;
+    if (sock_ip4(fd, true, &ip) && ip == AP_IP) return true;
+    return sock_ip4(fd, false, &ip) && on_hotspot_net(ip);
 }
 
 static esp_err_t redirect(httpd_req_t *r)
 {
     if (!req_on_hotspot(r)) {
+        ESP_LOGI(TAG, "404 %s (not a hotspot connection)", r->uri);
         httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, NULL);
         return ESP_FAIL;
     }
