@@ -26,10 +26,10 @@ bool battery_present(void) { return s_batt_mv > 5000; }   // below 5 V = no divi
 // ---------- battery ----------
 static void battery_init(void)
 {
-#if CONFIG_VLP_BATTERY_GPIO >= 0
+#if CONFIG_VLP_BATT_ADC_GPIO >= 0
     adc_unit_t unit;
-    if (adc_oneshot_io_to_channel(CONFIG_VLP_BATTERY_GPIO, &unit, &s_chan) != ESP_OK) {
-        ESP_LOGW(TAG, "GPIO%d is not an ADC pin", CONFIG_VLP_BATTERY_GPIO);
+    if (adc_oneshot_io_to_channel(CONFIG_VLP_BATT_ADC_GPIO, &unit, &s_chan) != ESP_OK) {
+        ESP_LOGW(TAG, "GPIO%d is not an ADC pin", CONFIG_VLP_BATT_ADC_GPIO);
         return;
     }
     adc_oneshot_unit_init_cfg_t ucfg = {.unit_id = unit};
@@ -60,7 +60,7 @@ static void battery_sample(void)
     }
     if (!n) return;
     uint32_t pin_mv = sum / n;
-    uint32_t mv = (uint32_t)((uint64_t)pin_mv * CONFIG_VLP_BATTERY_RATIO_X1000 / 1000);
+    uint32_t mv = (uint32_t)((uint64_t)pin_mv * CONFIG_VLP_BATT_DIVIDER_X1000 / 1000);
     s_batt_mv = s_batt_mv ? (s_batt_mv * 3 + mv) / 4 : mv;   // light smoothing
 }
 

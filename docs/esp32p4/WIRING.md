@@ -19,7 +19,7 @@ in `idf.py menuconfig` (VLP_LIDAR menu), not in the code.
 | 54 | ESP32-C6 reset |
 | 7, 8 | I2C to the audio codec |
 | 9–13 | Audio codec I2S |
-| 53 | Speaker amplifier enable, through R71 (0 Ω) and a 10 kΩ pull-down: **we take this pin for the battery, see below** |
+| 53 | Speaker amplifier enable, through R71 (0 Ω) and a 10 kΩ pull-down. Leave it unconnected and R71 fitted |
 | 0, 1 | 32 kHz crystal pads (XTAL_32K). The firmware doesn't use the crystal, so these work as slow GPIO (LED, button), not for UART |
 | 34–38 | Boot strapping pins: avoid |
 | 24, 25 | USB |
@@ -27,7 +27,9 @@ in `idf.py menuconfig` (VLP_LIDAR menu), not in the code.
 ## Our connections
 
 Everything is on the **P2 header**: the 26-pin header on the right-hand side
-when the USB-C port is at the top. Nothing goes to the left header.
+when the USB-C port is at the top, except the battery divider, which goes to
+**GPIO21 on the left-hand header** (GPIO53 is the only ADC pin on the right
+header, and it is tied to the speaker amplifier through R71).
 
 | Function | GPIO | Goes to | Notes |
 |---|---|---|---|
@@ -38,7 +40,7 @@ when the USB-C port is at the top. Nothing goes to the left header.
 | Button LED red | **47** | Red cathode, direct | Low = on |
 | Button LED green | **48** | Green cathode, direct | Low = on |
 | Button LED blue | **1** | Blue cathode, direct | Low = on. Crystal pad, fine for an LED |
-| Battery voltage | **53** | Middle of the divider | ADC2 channel 4. **Remove R71** first, see below |
+| Battery voltage | **21** (left header) | Middle of the divider | ADC1 channel 5. Check the silkscreen |
 | 3.3 V, GND | | MAX3483 VCC/GND, LED common +, button | Several 3V3 and GND pins on the same header |
 | Spare | 0 | | Crystal pad, slow GPIO only |
 
@@ -54,7 +56,7 @@ Still taken on this header: 45 (microSD power) and 54 (WiFi chip reset).
 | 4 | GND | **GPIO1 → LED blue** |
 | 5 | **GPIO3 → RS485 RX** | GND |
 | 6 | **GPIO2 → RS485 TX** | **GPIO6 → RS485 DE//RE** |
-| 7 | GPIO54 (WiFi reset, don't use) | **GPIO53 → battery divider** |
+| 7 | GPIO54 (WiFi reset, don't use) | GPIO53 (speaker amp, leave unconnected) |
 | 8 | **GPIO47 → LED red** | **GPIO48 → LED green** |
 | 9 | **GPIO46 → button** | GND → button, MAX3483 GND |
 | 10 | GPIO45 (microSD power, don't use) | WiFi chip signal, don't use |
@@ -77,20 +79,19 @@ the same GPIOs. Check the silkscreen before soldering.
 ### Battery divider (Makita 18 V, 21.0 V full)
 
 ```
-Battery + ── 100 kΩ ──┬── GPIO53
-                      ├── 12 kΩ ── GND
+Battery + ── 100 kΩ ──┬── GPIO21 (left header)
+                      ├── 10 kΩ ── GND
                       └── 100 nF ── GND
 ```
 
-**First remove R71**, the 0 Ω link between GPIO53 and the speaker
-amplifier's enable input (near the speaker connector; check the schematic).
-With R71 fitted, the amplifier's 10 kΩ pull-down sits in parallel with the
-12 kΩ, the reading drops to about 1.1 V and the amplifier half switches on.
-We don't use the speaker, so nothing is lost.
+Leave R71 fitted and GPIO53 unconnected; the battery no longer uses that pin.
 
-21.0 V gives about 2.25 V on the pin. 1 % resistors. The firmware's scale
-factor is `(100 + 12) / 12` and can be fine-tuned in menuconfig after
-measuring the real battery with a multimeter.
+21.0 V gives about 1.9 V on the pin. 1 % resistors. Before connecting GPIO21,
+check with a multimeter that the middle point reads about 1.9 V on a full
+battery, and never more than 3.3 V. The firmware's scale factor is
+`(100 + 10) / 10` = 11 (`VLP_BATT_DIVIDER_X1000` = 11000 in menuconfig) and
+can be fine-tuned there after measuring the real battery with a multimeter.
+If you fit 12 kΩ instead, set it to 9333.
 
 ### Start button with built-in RGB LED (common positive, resistors built in)
 

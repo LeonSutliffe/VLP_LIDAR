@@ -34,9 +34,11 @@ menu "VLP_LIDAR"
             int "Green brightness (%) in white (red + green + blue)"
             range 1 100
             default 40
-        config VLP_BATTERY_GPIO
+        # Renamed from VLP_BATTERY_GPIO (2026-12-29) so a stale sdkconfig on the
+        # build PC can't keep the old pin 53: the new name always starts at its default.
+        config VLP_BATT_ADC_GPIO
             int "Battery divider (ADC pin, GPIO16-23 or 49-54), -1 = none"
-            default 53
+            default 21
         config VLP_SD_POWER_GPIO
             int "microSD power switch GPIO (active low), -1 = none"
             default 45
@@ -64,9 +66,10 @@ menu "VLP_LIDAR"
     endmenu
 
     menu "Battery"
-        config VLP_BATTERY_RATIO_X1000
-            int "Divider ratio x1000 ((100k+12k)/12k = 9333)"
-            default 9333
+        # Renamed from VLP_BATTERY_RATIO_X1000 (2026-12-29), same reason as above.
+        config VLP_BATT_DIVIDER_X1000
+            int "Divider ratio x1000 ((100k+10k)/10k = 11000)"
+            default 11000
         config VLP_BATTERY_WARN_MV
             int "Warn below (mV)"
             default 16500
