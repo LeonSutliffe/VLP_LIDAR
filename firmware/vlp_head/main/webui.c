@@ -199,6 +199,7 @@ static const char *STATE_NAMES[] = {"idle", "checking", "starting", "scanning", 
 
 static esp_err_t h_index(httpd_req_t *r)
 {
+    if (captive_wrong_host(r)) return captive_redirect(r);
     httpd_resp_set_type(r, "text/html");
     return httpd_resp_send(r, index_html_start, index_html_end - index_html_start);
 }

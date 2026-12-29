@@ -1,8 +1,8 @@
 // Hotspot "sign-in" pop-up: phones and laptops that join the scanner's own
 // hotspot open the phone page by themselves, like a hotel WiFi login page.
 //
-// How: the hotspot's DHCP hands out 192.168.4.1 as the DNS server and as the
-// captive-portal address (DHCP option 114). The tiny DNS server below answers
+// How: the hotspot's DHCP hands out 192.168.4.1 as the DNS server (lwIP's
+// default). The tiny DNS server below answers
 // every name with 192.168.4.1, so the phone's "is there internet?" check
 // (captive.apple.com, connectivitycheck.gstatic.com, msftconnecttest.com...)
 // lands on our web server, which redirects any unknown page to the phone page.
@@ -76,6 +76,17 @@ static void dns_task(void *arg)
         socklen_t fl = sizeof(from);
         int n = recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
         if (n <= 0 || from.sin_family != AF_INET || !on_hotspot_net(ntohl(from.sin_addr.s_addr))) continue;
+        static int logged;
+        if (logged < 40 && n > 13) {   // first few names after boot, for checking the pop-up
+            char name[64]; int k = 0;
+            for (int i = 12; i < n && buf[i] && k < 62; i += buf[i] + 1) {
+                for (int j = 1; j <= buf[i] && i + j < n && k < 62; j++) name[k++] = buf[i + j];
+                name[k++] = '.';
+            }
+            name[k] = 0;
+            ESP_LOGI(TAG, "DNS %s from " IPSTR, name, IP2STR((esp_ip4_addr_t *)&from.sin_addr.s_addr));
+            logged++;
+        }
         int out = dns_answer(buf, n, sizeof(buf));
         if (out > 0) sendto(s, buf, out, 0, (struct sockaddr *)&from, fl);
     }
@@ -83,11 +94,10 @@ static void dns_task(void *arg)
 
 void captive_init(esp_netif_t *ap_netif)
 {
-    // DHCP option 114 (RFC 8910): newer iOS and Android go straight to this
-    // address instead of guessing. Must be set before the hotspot starts.
-    static char uri[] = PAGE_URL;
-    esp_err_t err = esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, uri, strlen(uri));
-    if (err != ESP_OK) ESP_LOGW(TAG, "DHCP portal option not set (%s)", esp_err_to_name(err));
+    // No DHCP option 114 on purpose: phones expect it to point at an HTTPS
+    // JSON API (RFC 8908), and a plain page there can stop the pop-up on
+    // some iPhones. The classic "is there internet?" check works everywhere.
+    (void)ap_netif;
     xTaskCreatePinnedToCore(dns_task, "dns", 3072, NULL, 3, NULL, 0);
 }
 
@@ -110,12 +120,15 @@ static bool req_on_hotspot(httpd_req_t *r)
     return ip == AP_IP;
 }
 
-static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t code)
+static esp_err_t redirect(httpd_req_t *r)
 {
     if (!req_on_hotspot(r)) {
         httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, NULL);
         return ESP_FAIL;
     }
+    char host[64] = "";
+    httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host));
+    ESP_LOGI(TAG, "redirect %s%s -> phone page", host, r->uri);
     httpd_resp_set_status(r, "302 Found");
     httpd_resp_set_hdr(r, "Location", PAGE_URL);
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
@@ -123,5 +136,19 @@ static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t code)
     httpd_resp_sendstr(r, "<a href=\"" PAGE_URL "\">VLP_LIDAR scanner</a>");
     return ESP_OK;
 }
+
+static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t code) { return redirect(r); }
+
+// "/" asked for under another name (a probe like http://example.com/) on the
+// hotspot also goes to the phone page, so the pop-up shows the real address.
+bool captive_wrong_host(httpd_req_t *r)
+{
+    char host[64] = "";
+    if (httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK) return false;
+    char *colon = strchr(host, ':');
+    if (colon) *colon = 0;
+    return strcmp(host, "192.168.4.1") != 0 && req_on_hotspot(r);
+}
+esp_err_t captive_redirect(httpd_req_t *r) { return redirect(r); }
 
 void captive_http(httpd_handle_t srv) { httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found); }
