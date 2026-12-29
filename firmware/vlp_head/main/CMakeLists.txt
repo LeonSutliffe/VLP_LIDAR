@@ -5,6 +5,6 @@ idf_component_register(
     EMBED_FILES "calib.js"
                 "../../../branding/vlp_logo.svg" "../../../branding/vlp_icon.svg"
                 "../../../branding/export/vlp_icon_256.png"
-    REQUIRES esp_driver_uart esp_driver_gpio esp_adc esp_eth esp_netif esp_event esp_timer
+    REQUIRES esp_driver_uart esp_driver_gpio esp_driver_ledc esp_adc esp_eth esp_netif esp_event esp_timer
              esp_http_server esp_wifi nvs_flash app_update esp_app_format fatfs sdmmc esp_driver_sdmmc esp_ringbuf json lwip vfs
 )

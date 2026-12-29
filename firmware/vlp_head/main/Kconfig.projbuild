@@ -22,6 +22,18 @@ menu "VLP_LIDAR"
         config VLP_LED_BLUE_GPIO
             int "Button LED blue cathode (-1 = not fitted)"
             default 1
+        config VLP_LED_GREEN_AMBER_PCT
+            int "Green brightness (%) when lit with red (amber)"
+            range 1 100
+            default 20
+            help
+                Green LEDs are much brighter than red at the same current, so
+                full green + full red looks green. Lower this if amber still
+                looks green-yellow, raise it if it looks orange-red.
+        config VLP_LED_GREEN_WHITE_PCT
+            int "Green brightness (%) in white (red + green + blue)"
+            range 1 100
+            default 40
         config VLP_BATTERY_GPIO
             int "Battery divider (ADC pin, GPIO16-23 or 49-54), -1 = none"
             default 53

@@ -112,6 +112,10 @@ GPIO46 ─────── switch ── GND
 - A single-colour LED works too: wire its cathode to GPIO47 and set the
   unused colours to -1 in menuconfig. Every state has its own blink pattern,
   so it still reads without colour.
+- Green is far brighter than red, so the firmware PWM-dims green whenever
+  red is lit with it (amber: 20 %, white: 40 %). If amber still looks green
+  or turns orange-red, change "Green brightness (%) when lit with red" in
+  menuconfig (VLP_LIDAR → Pins) and rebuild.
 
 | Light | Meaning |
 |---|---|

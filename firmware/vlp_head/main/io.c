@@ -2,6 +2,7 @@
 #include <math.h>
 #include <string.h>
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
@@ -67,13 +68,39 @@ static void battery_sample(void)
 // Common positive (anode to 3.3 V), each colour's cathode to a GPIO through a
 // resistor: GPIO low = on. Works with one colour fitted too: every state has
 // its own blink pattern, colour is extra.
+//
+// Red and green are PWM (LEDC, output inverted for the active-low cathodes) so
+// green can be dimmed whenever red is lit with it: a green die is far brighter
+// than a red one at the same current, and at full power "amber" just looks
+// green. Blue stays a plain GPIO (it is on GPIO1, a crystal pad).
 enum { R = 1, G = 2, B = 4 };
 static const int s_led_pins[3] = {CONFIG_VLP_LED_RED_GPIO, CONFIG_VLP_LED_GREEN_GPIO, CONFIG_VLP_LED_BLUE_GPIO};
+#define LED_PWM_BITS   LEDC_TIMER_10_BIT
+#define LED_PWM_MAX    1023
+static bool s_led_pwm[2];     // red, green driven by LEDC (else plain GPIO)
+
+static void led_level(int i, uint32_t duty)   // duty 0..LED_PWM_MAX
+{
+    if (s_led_pins[i] < 0) return;
+    if (i < 2 && s_led_pwm[i]) {
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)i, duty);
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)i);
+    } else {
+        gpio_set_level(s_led_pins[i], duty ? 0 : 1);
+    }
+}
 
 static void led_set(int colours)
 {
-    for (int i = 0; i < 3; i++)
-        if (s_led_pins[i] >= 0) gpio_set_level(s_led_pins[i], (colours & (1 << i)) ? 0 : 1);
+    static int last = -1;
+    if (colours == last) return;
+    last = colours;
+    uint32_t g = LED_PWM_MAX;
+    if (colours & R) g = (colours & B) ? LED_PWM_MAX * CONFIG_VLP_LED_GREEN_WHITE_PCT / 100
+                                       : LED_PWM_MAX * CONFIG_VLP_LED_GREEN_AMBER_PCT / 100;
+    led_level(0, (colours & R) ? LED_PWM_MAX : 0);
+    led_level(1, (colours & G) ? g : 0);
+    led_level(2, (colours & B) ? LED_PWM_MAX : 0);
 }
 
 // Pattern: 16 steps of 100 ms (1.6 s loop), bit set = LED on.
@@ -130,6 +157,29 @@ static void indicator_init(void)
         gpio_reset_pin(s_led_pins[i]);      // plain GPIO (GPIO0/1 can carry the 32 kHz crystal)
         gpio_set_level(s_led_pins[i], 1);   // off before it becomes an output
         gpio_set_direction(s_led_pins[i], GPIO_MODE_OUTPUT);
+    }
+    ledc_timer_config_t t = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LED_PWM_BITS,
+        .timer_num = LEDC_TIMER_0,
+        .freq_hz = 5000,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    if (ledc_timer_config(&t) != ESP_OK) {
+        ESP_LOGW(TAG, "LED PWM timer failed; red/green stay on/off (amber may look green)");
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (s_led_pins[i] < 0) continue;
+        ledc_channel_config_t c = {
+            .gpio_num = s_led_pins[i],
+            .speed_mode = LEDC_LOW_SPEED_MODE,
+            .channel = (ledc_channel_t)i,
+            .timer_sel = LEDC_TIMER_0,
+            .duty = 0,
+            .flags.output_invert = 1,       // cathode: high duty = pin low = LED on
+        };
+        s_led_pwm[i] = ledc_channel_config(&c) == ESP_OK;
     }
 }
 
