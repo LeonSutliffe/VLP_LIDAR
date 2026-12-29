@@ -74,83 +74,36 @@ uint64_t rawlog_sd_total_bytes(void)
     return total;
 }
 
-// SD power: the P4-NANO switches the card's VDD with a P-MOSFET (Q1) whose
-// gate is GPIO45 (low = on), and the card IO bank runs from on-chip LDO 4.
-// The first boots on Leon's board never got an answer from the card (ACMD41
-// timeout, card present or not), so mount_sd() power-cycles the card, sets
-// the LDO itself, waits for it to settle, and then tries a few bus setups
-// in turn, logging each one. The first that answers is kept.
+// SD card, mounted the way Waveshare's P4-NANO BSP does it: slot 0 (IO MUX
+// pins), card IO bank on on-chip LDO 4 at 3.3 V, GPIO45 (the card's power
+// switch) left alone. Tested 2026-12-29: a 64 GB card mounts this way; a
+// 16 GB card that reads fine on a PC never finishes power-up in this slot
+// whatever the bus setup or supply, so some cards just don't work here.
+// Tries the fast bus first and falls back to slower ones, keeping the first
+// that works.
 static sd_pwr_ctrl_handle_t s_sd_pwr;
 
 typedef struct {
     const char *name;
-    int pwr_level;      // GPIO45 level while trying: 0 = on (normal), 1 = inverted, -1 = leave as input
-    bool pullups;       // internal pull-ups on CMD/D0-D3
-    int width;          // 4 or 1
+    int width;
     int freq_khz;
 } sd_try_t;
 
 static const sd_try_t SD_TRIES[] = {
-    {"4-bit 40 MHz, pull-ups", 0, true, 4, SDMMC_FREQ_HIGHSPEED},
-    {"4-bit 20 MHz, no pull-ups", 0, false, 4, SDMMC_FREQ_DEFAULT},
-    {"1-bit 20 MHz, pull-ups", 0, true, 1, SDMMC_FREQ_DEFAULT},
-    {"4-bit 20 MHz, pull-ups, GPIO45 high", 1, true, 4, SDMMC_FREQ_DEFAULT},
-    {"4-bit 20 MHz, pull-ups, GPIO45 left floating", -1, true, 4, SDMMC_FREQ_DEFAULT},
+    {"4-bit 40 MHz", 4, SDMMC_FREQ_HIGHSPEED},
+    {"4-bit 20 MHz", 4, SDMMC_FREQ_DEFAULT},
+    {"1-bit 20 MHz", 1, SDMMC_FREQ_DEFAULT},
 };
-
-static void sd_power(int level)
-{
-#if CONFIG_VLP_SD_POWER_GPIO >= 0
-    const int pin = CONFIG_VLP_SD_POWER_GPIO;
-    if (level < 0) {
-        gpio_reset_pin(pin);
-        gpio_set_direction(pin, GPIO_MODE_INPUT);
-        gpio_set_pull_mode(pin, GPIO_FLOATING);
-    } else {
-        gpio_set_direction(pin, GPIO_MODE_INPUT_OUTPUT);
-        gpio_set_level(pin, level);
-    }
-#endif
-}
-
-static void sd_log_lines(const char *when)
-{
-    // With the card powered, its board pull-ups (51k) hold these lines high.
-    static const int pins[] = {43, 44, 39, 40, 41, 42};
-    static const char *names[] = {"CLK", "CMD", "D0", "D1", "D2", "D3"};
-    char buf[96];
-    int n = 0;
-    for (int i = 0; i < 6; i++) {
-        gpio_reset_pin(pins[i]);
-        gpio_set_direction(pins[i], GPIO_MODE_INPUT);
-        gpio_set_pull_mode(pins[i], GPIO_FLOATING);
-    }
-    vTaskDelay(pdMS_TO_TICKS(5));
-    for (int i = 0; i < 6; i++)
-        n += snprintf(buf + n, sizeof buf - n, " %s=%d", names[i], gpio_get_level(pins[i]));
-#if CONFIG_VLP_SD_POWER_GPIO >= 0
-    n += snprintf(buf + n, sizeof buf - n, " GPIO%d=%d", CONFIG_VLP_SD_POWER_GPIO,
-                  gpio_get_level(CONFIG_VLP_SD_POWER_GPIO));
-#endif
-    ESP_LOGI(TAG, "SD lines %s:%s", when, buf);
-}
 
 static esp_err_t sd_try(const sd_try_t *t)
 {
-    // Power-cycle the card so every attempt starts from a clean reset.
-    sd_power(1);
-    vTaskDelay(pdMS_TO_TICKS(100));
-    sd_power(t->pwr_level);
-    vTaskDelay(pdMS_TO_TICKS(250));
-    sd_log_lines(t->name);
-
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = t->freq_khz;
     host.pwr_ctrl_handle = s_sd_pwr;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = t->width;
-    if (t->pullups) slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
     esp_vfs_fat_sdmmc_mount_config_t mcfg = {
         .format_if_mount_failed = false,
         .max_files = 4,
@@ -161,30 +114,30 @@ static esp_err_t sd_try(const sd_try_t *t)
 
 static esp_err_t mount_sd(void)
 {
+#if CONFIG_VLP_SD_PWR_EN_GPIO >= 0
+    gpio_set_direction(CONFIG_VLP_SD_PWR_EN_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(CONFIG_VLP_SD_PWR_EN_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(50));
+#endif
     sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
     esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_sd_pwr);
-    if (err == ESP_OK) err = sd_pwr_ctrl_set_io_voltage(s_sd_pwr, 3300);
     if (err != ESP_OK) ESP_LOGE(TAG, "SD LDO 4 setup failed: %s", esp_err_to_name(err));
-    sd_power(0);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    sd_log_lines("after power-on");
 
     for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
         const sd_try_t *t = &SD_TRIES[i];
-        ESP_LOGI(TAG, "SD try %u/%u: %s", (unsigned)(i + 1), (unsigned)(sizeof SD_TRIES / sizeof SD_TRIES[0]), t->name);
         err = sd_try(t);
         if (err == ESP_OK) {
-            ESP_LOGI(TAG, "SD card mounted with: %s", t->name);
+            ESP_LOGI(TAG, "SD card mounted (%s)", t->name);
             sdmmc_card_print_info(stdout, s_card);
             return ESP_OK;
         }
-        if (err == ESP_FAIL)
-            ESP_LOGE(TAG, "SD card answered but has no FAT32 filesystem (%s)", t->name);
-        else
-            ESP_LOGE(TAG, "SD try failed: %s (%s)", esp_err_to_name(err), t->name);
-        if (err == ESP_FAIL) break;   // card talks; trying other bus setups won't change the format
+        if (err == ESP_FAIL) {
+            ESP_LOGE(TAG, "SD card found but it isn't FAT32 (format it on a PC as FAT32)");
+            return err;
+        }
+        ESP_LOGW(TAG, "SD card not answering at %s: %s", t->name, esp_err_to_name(err));
     }
-    sd_power(0);
+    ESP_LOGE(TAG, "no SD card, or a card that doesn't work in this slot (try another card)");
     return err;
 }
 
