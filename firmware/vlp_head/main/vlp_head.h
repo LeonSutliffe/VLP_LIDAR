@@ -73,6 +73,18 @@ esp_err_t vlp_rx_init(void);
 uint32_t vlp_rx_packets_per_s(void);
 uint8_t vlp_rx_return_mode(void);                    // 0x37/0x38/0x39, 0 unknown
 bool vlp_rx_link_up(void);
+uint32_t vlp_rx_puck_ip(void);                       // source of the data packets (network order), 0 = none yet
+#define VLP_RETURN_STRONGEST 0x37
+#define VLP_RETURN_LAST      0x38
+#define VLP_RETURN_DUAL      0x39
+
+// ---------- settings on the VLP-16 itself (puck.c) ----------
+// Phone Settings -> Lidar return mode. Runs in the background; refused while
+// scanning. The puck keeps it (saved in its own memory).
+esp_err_t puck_set_return_mode(uint8_t code);
+bool puck_busy(void);
+const char *puck_result(void);          // last change's message, "" if none
+const char *puck_mode_name(uint8_t code);   // strongest / last / dual / ""
 
 // ---------- raw logger to SD (rawlog.c) ----------
 #define REC_ENCODER 1

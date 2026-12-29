@@ -313,6 +313,11 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "calibration_stale", scan_calibration_stale());
     cJSON_AddNumberToObject(j, "scans_since_calibration", c.scans_since_cal);
     cJSON_AddNumberToObject(j, "lidar_pps", vlp_rx_packets_per_s());
+    // What the puck's packets say right now ("" = no data), and the phone's
+    // last change of it (Settings -> Lidar return mode).
+    cJSON_AddStringToObject(j, "return_mode", vlp_rx_packets_per_s() ? puck_mode_name(vlp_rx_return_mode()) : "");
+    cJSON_AddBoolToObject(j, "return_mode_changing", puck_busy());
+    cJSON_AddStringToObject(j, "return_mode_result", puck_result());
     cJSON_AddNumberToObject(j, "battery_mv", battery_mv());
     // Status light + battery icon on the phone page.
     cJSON_AddBoolToObject(j, "battery_present", battery_present());
@@ -519,6 +524,27 @@ static esp_err_t h_sd_format(httpd_req_t *r)
                      : err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Could not start the format");
 }
 
+// POST /api/return_mode {"mode":"strongest"|"dual"|"last"}: Settings ->
+// Lidar return mode. Starts the change and replies at once; the page follows
+// return_mode_changing / return_mode_result in /api/status.
+static esp_err_t h_return_mode(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    cJSON *m = j ? cJSON_GetObjectItem(j, "mode") : NULL;
+    uint8_t code = 0;
+    if (cJSON_IsString(m)) {
+        if (!strcmp(m->valuestring, "strongest")) code = VLP_RETURN_STRONGEST;
+        else if (!strcmp(m->valuestring, "last")) code = VLP_RETURN_LAST;
+        else if (!strcmp(m->valuestring, "dual")) code = VLP_RETURN_DUAL;
+    }
+    cJSON_Delete(j);
+    if (!code) return ok(r, ESP_ERR_INVALID_ARG, "Unknown return mode");
+    esp_err_t err = puck_set_return_mode(code);
+    return ok(r, err, err == ESP_OK ? "Changing the puck's return mode..."
+                     : err == ESP_ERR_INVALID_STATE ? (puck_busy() ? "Already changing it" : "Not while scanning")
+                     : "Could not start the change");
+}
+
 // ---------- mount calibration on the phone ----------
 // GET /api/calibration/data?max_packets=N: a thinned copy of the last
 // calibration scan (calstream.h), which the page's solver (calib.js) reads.
@@ -708,6 +734,7 @@ esp_err_t webui_init(void)
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
         {.uri = "/api/battery_calibrate", .method = HTTP_POST, .handler = h_battery_cal},
         {.uri = "/api/sd_format", .method = HTTP_POST, .handler = h_sd_format},
+        {.uri = "/api/return_mode", .method = HTTP_POST, .handler = h_return_mode},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
         {.uri = "/api/calibrate", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START_CALIBRATION},

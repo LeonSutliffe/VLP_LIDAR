@@ -71,6 +71,17 @@ for now), `WiFi / phone page: ok`.
 Plug the VLP into the RJ45. The phone page should show ~754 lidar packets/s
 (single return) or ~1508 (dual).
 
+To switch between single (strongest) and dual return: phone page → Settings →
+**Lidar return mode**. The head sends the VLP-16's own web commands
+(`POST /cgi/setting returns=Strongest|Dual`, then `/cgi/save`) to the address
+its data packets come from (192.168.1.201 by default, menuconfig
+`VLP_PUCK_IP` before any packet arrives), checks the mode byte in the next
+packets, then saves it in the puck. Refused while scanning. The "Puck is on"
+line always shows what the packets say, so a mode changed elsewhere (e.g.
+VeloView) still shows correctly. Not yet tried on the real puck: if it fails,
+the phone shows the HTTP code; try the same with curl from a PC on
+192.168.1.x.
+
 ## 4. First scan
 
 Phone page → set RPM and duration → **Save** → **Start scan** (or press the
