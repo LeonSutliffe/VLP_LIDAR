@@ -571,6 +571,16 @@ static void scan_task(void *arg)
                     break;
                 }
             }
+            if (tick % 50 == 25) {
+                // A card pulled mid-scan (or a dying card) shows up as a failed
+                // write. Stop at once with a clear fault instead of spinning on.
+                rawlog_stats_t rs;
+                rawlog_get_stats(&rs);
+                if (rs.write_error) {
+                    fault("SD card write failed (card removed?)");
+                    break;
+                }
+            }
             {
                 float p = sc.duration_s ? (float)(now - sc.t_motion) / (sc.duration_s * 1e6f) : 1.0f;
                 xSemaphoreTake(s_lock, portMAX_DELAY);
