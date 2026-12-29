@@ -321,6 +321,8 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(j, "battery_refuse_mv", CONFIG_VLP_BATTERY_REFUSE_MV);
     cJSON_AddNumberToObject(j, "battery_trim", battery_trim());
     cJSON_AddBoolToObject(j, "sd_ok", rawlog_sd_ok());
+    cJSON_AddStringToObject(j, "sd_state", rawlog_sd_state());
+    cJSON_AddStringToObject(j, "sd_format_result", rawlog_sd_format_result());
     cJSON_AddNumberToObject(j, "sd_free_mb", (double)(rawlog_sd_free_bytes() / (1024 * 1024)));
     cJSON_AddNumberToObject(j, "sd_total_mb", (double)(rawlog_sd_total_bytes() / (1024 * 1024)));
     cJSON_AddBoolToObject(j, "mks_ok", st.mks_ok);
@@ -502,6 +504,19 @@ static esp_err_t h_cmd(httpd_req_t *r)
         if (!confirmed) return ok(r, ESP_ERR_INVALID_ARG, "Confirm the base is disconnected first");
     }
     return ok(r, scan_command(cmd), NULL);
+}
+
+// POST /api/sd_format {"wipe": true}: Settings -> Format SD card. Starts the
+// format and replies at once; the page follows sd_state in /api/status.
+static esp_err_t h_sd_format(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    bool confirmed = j && cJSON_IsTrue(cJSON_GetObjectItem(j, "wipe"));
+    cJSON_Delete(j);
+    if (!confirmed) return ok(r, ESP_ERR_INVALID_ARG, "Confirm the wipe first");
+    esp_err_t err = rawlog_sd_format();
+    return ok(r, err, err == ESP_OK ? "Formatting the SD card..."
+                     : err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Could not start the format");
 }
 
 // ---------- mount calibration on the phone ----------
@@ -692,6 +707,7 @@ esp_err_t webui_init(void)
         {.uri = "/api/firmware", .method = HTTP_POST, .handler = h_firmware},
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
         {.uri = "/api/battery_calibrate", .method = HTTP_POST, .handler = h_battery_cal},
+        {.uri = "/api/sd_format", .method = HTTP_POST, .handler = h_sd_format},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
         {.uri = "/api/calibrate", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START_CALIBRATION},

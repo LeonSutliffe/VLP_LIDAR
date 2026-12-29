@@ -143,6 +143,12 @@
       <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
       <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveHotspot()">Save hotspot password</button>
+      <details id="sdfmt" style="margin-top:12px">
+        <summary>SD card</summary>
+        <div id="sdinfo" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
+        <button class="stop" id="sdbtn" onclick="showFmt(true)">Format SD card...</button>
+        <div id="sdmsg" style="font-size:13px;margin-top:6px"></div>
+      </details>
       <details id="upd" style="margin-top:12px">
         <summary>Firmware update</summary>
         <p style="color:var(--dim);font-size:13px">Pick <b>build/vlp_head.bin</b> from a firmware build (or use the PC app's
@@ -171,6 +177,18 @@
   </div>
 </div>
 
+<div class="modal" id="fmtmodal">
+  <div class="card">
+    <div style="font-size:18px;font-weight:600" class="warn">Format SD card</div>
+    <p><b>This erases everything on the card</b>, including every scan on it, and cannot be undone.
+       Copy any scans you want to keep to the PC first.</p>
+    <p style="color:var(--dim);font-size:13px">The card becomes FAT32 (any size works). The mount calibration
+       is kept if the card could be read. Takes a few seconds, up to about a minute on a big card.</p>
+    <button class="stop" onclick="fmtSd()">Erase and format</button>
+    <button class="alt" onclick="showFmt(false)">Cancel</button>
+  </div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 // Opened by the hotspot sign-in pop-up (captive.c): those windows can't always pick files.
@@ -183,6 +201,29 @@ async function post(path, body) {
 function toast(t) { $('toast').textContent = t || ''; }
 async function cmd(c) { const r = await post(c); toast(r.ok ? '' : (r.message || 'Busy')); refresh(); }
 function show(on) { $('modal').style.display = on ? 'flex' : 'none'; }
+function showFmt(on) { $('fmtmodal').style.display = on ? 'flex' : 'none'; }
+let sdFmtAsked = false;
+async function fmtSd() {
+  showFmt(false);
+  const r = await post('sd_format', {wipe:true});
+  sdFmtAsked = r.ok;
+  $('sdmsg').textContent = r.message || ''; $('sdmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
+  refresh();
+}
+function sdStatus(s, busy) {
+  const gb = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
+  $('sdinfo').textContent = {ok: `${gb(s.sd_free_mb)} free of ${gb(s.sd_total_mb)}`,
+                             not_fat32: 'A card is in but it is not FAT32 (new cards of 64 GB and up come as exFAT). Format it here.',
+                             formatting: 'Formatting...',
+                             none: 'No card found. If one is in, try pushing it in again, then format.'}[s.sd_state] || '';
+  $('sdbtn').disabled = busy || s.sd_state === 'formatting';
+  if (s.sd_state === 'not_fat32') $('sdfmt').open = true;
+  if (sdFmtAsked && s.sd_state !== 'formatting' && s.sd_format_result) {
+    sdFmtAsked = false;
+    $('sdmsg').textContent = s.sd_format_result;
+    $('sdmsg').style.color = s.sd_state === 'ok' ? 'var(--dim)' : '#f66';
+  }
+}
 async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
 async function save() {
   const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value,
@@ -249,7 +290,7 @@ async function refresh() {
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
     $('stall').style.display = s.stalled ? '' : 'none';
-    calCheck(s, busy);
+    calCheck(s, busy); sdStatus(s, busy);
     drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
@@ -294,7 +335,9 @@ function statusItems(s, busy) {
     else add('ok', 'Last scan finished OK');
   }
   if (s.not_ready === 'Updating firmware') add('busy', 'Updating firmware');
-  if (!s.sd_ok) add('bad', 'No SD card (or not FAT32)');
+  if (s.sd_state === 'formatting') add('busy', 'Formatting the SD card');
+  else if (s.sd_state === 'not_fat32') add('bad', 'SD card is not FAT32: use Settings → Format SD card');
+  else if (!s.sd_ok) add('bad', 'No SD card');
   else if (s.sd_total_mb > 0) {
     const used = 100 - s.sd_free_mb / s.sd_total_mb * 100;
     const free = s.sd_free_mb >= 1024 ? (s.sd_free_mb / 1024).toFixed(1) + ' GB' : s.sd_free_mb + ' MB';

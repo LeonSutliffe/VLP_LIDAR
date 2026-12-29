@@ -103,6 +103,11 @@ esp_err_t rawlog_init(void);
 bool rawlog_sd_ok(void);
 uint64_t rawlog_sd_free_bytes(void);
 uint64_t rawlog_sd_total_bytes(void);
+// Phone Settings -> "Format SD card": wipes the card to FAT32 in the
+// background (keeps vlp_calibration.json). Refused while scanning.
+esp_err_t rawlog_sd_format(void);
+const char *rawlog_sd_state(void);          // ok | not_fat32 | none | formatting
+const char *rawlog_sd_format_result(void);  // last format's message, "" if none
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
 bool rawlog_active(void);

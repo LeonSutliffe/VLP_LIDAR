@@ -56,6 +56,11 @@ static SemaphoreHandle_t s_closed;
 static char *s_footer;
 static uint8_t *s_iobuf;
 
+static esp_err_t s_sd_err = ESP_ERR_INVALID_STATE;   // last mount result
+static volatile bool s_formatting;
+static char s_format_msg[96];
+static portMUX_TYPE s_fmt_mux = portMUX_INITIALIZER_UNLOCKED;
+
 bool rawlog_sd_ok(void) { return s_sd_ok; }
 bool rawlog_active(void) { return s_active; }
 void rawlog_get_stats(rawlog_stats_t *out) { *out = s_stats; }
@@ -95,7 +100,7 @@ static const sd_try_t SD_TRIES[] = {
     {"1-bit 20 MHz", 1, SDMMC_FREQ_DEFAULT},
 };
 
-static esp_err_t sd_try(const sd_try_t *t)
+static esp_err_t sd_try(const sd_try_t *t, bool format_if_unreadable)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
@@ -105,7 +110,7 @@ static esp_err_t sd_try(const sd_try_t *t)
     slot.width = t->width;
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
     esp_vfs_fat_sdmmc_mount_config_t mcfg = {
-        .format_if_mount_failed = false,
+        .format_if_mount_failed = format_if_unreadable,
         .max_files = 4,
         .allocation_unit_size = 32 * 1024,
     };
@@ -125,7 +130,7 @@ static esp_err_t mount_sd(void)
 
     for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
         const sd_try_t *t = &SD_TRIES[i];
-        err = sd_try(t);
+        err = sd_try(t, false);
         if (err == ESP_OK) {
             ESP_LOGI(TAG, "SD card mounted (%s)", t->name);
             sdmmc_card_print_info(stdout, s_card);
@@ -140,6 +145,132 @@ static esp_err_t mount_sd(void)
     ESP_LOGE(TAG, "no SD card, or a card that doesn't work in this slot (try another card)");
     return err;
 }
+
+
+// ---------- Format SD card (phone Settings) ----------
+// Wipes the card to FAT32, any size, with one partition covering the whole
+// card (a PC reads it as normal). Works on a card that answered at boot but
+// wouldn't mount (exFAT, NTFS, blank), and on one put in after boot. The
+// mount calibration file is read first and written back, so a format
+// doesn't lose it. Runs in its own task: a big card takes several seconds
+// and the web server must keep answering status polls meanwhile.
+#define CAL_KEEP_PATH MOUNT "/vlp_calibration.json"
+#define CAL_KEEP_MAX 16384
+
+static char *read_small_file(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *buf = malloc(CAL_KEEP_MAX);
+    size_t n = buf ? fread(buf, 1, CAL_KEEP_MAX, f) : 0;
+    bool whole = feof(f);
+    fclose(f);
+    if (!buf || n == 0 || !whole) {
+        free(buf);
+        return NULL;
+    }
+    *len = n;
+    return buf;
+}
+
+// Card not mounted: bring it up, letting the mount format it if it holds no
+// FAT filesystem. If it turns out to be FAT already, the caller formats it.
+static esp_err_t mount_for_format(bool *formatted)
+{
+    *formatted = false;
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
+        err = sd_try(&SD_TRIES[i], false);
+        if (err == ESP_OK) return ESP_OK;
+        if (err == ESP_FAIL) {
+            err = sd_try(&SD_TRIES[i], true);
+            if (err == ESP_OK) *formatted = true;
+            return err;
+        }
+    }
+    return err;
+}
+
+static void format_task(void *arg)
+{
+    bool was_ok = s_sd_ok;
+    s_sd_ok = false;   // nothing else touches the card from here on
+    size_t cal_len = 0;
+    char *cal = was_ok ? read_small_file(CAL_KEEP_PATH, &cal_len) : NULL;
+    ESP_LOGW(TAG, "formatting SD card as FAT32%s", cal ? " (keeping the calibration file)" : "");
+    int64_t t0 = esp_timer_get_time();
+
+    esp_err_t err = ESP_OK;
+    bool formatted = false;
+    if (!was_ok) {
+        if (s_sd_pwr == NULL) {
+            sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
+            sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_sd_pwr);
+        }
+        err = mount_for_format(&formatted);
+    }
+    if (err == ESP_OK && !formatted) {
+        err = esp_vfs_fat_sdcard_format(MOUNT, s_card);
+        // On failure the IDF unmounts and frees the card if it can't remount.
+        uint64_t total = 0, free_b = 0;
+        if (err != ESP_OK && esp_vfs_fat_info(MOUNT, &total, &free_b) != ESP_OK) s_card = NULL;
+    }
+    bool mounted = false;
+    uint64_t total = 0, free_b = 0;
+    if (err == ESP_OK) {
+        mounted = esp_vfs_fat_info(MOUNT, &total, &free_b) == ESP_OK;
+        if (!mounted) err = ESP_FAIL;
+    }
+    bool cal_kept = false;
+    if (mounted && cal) {
+        FILE *f = fopen(CAL_KEEP_PATH, "wb");
+        if (f) {
+            cal_kept = fwrite(cal, 1, cal_len, f) == cal_len;
+            fflush(f);
+            fsync(fileno(f));
+            fclose(f);
+        }
+    }
+    free(cal);
+
+    s_sd_err = err;
+    if (mounted) {
+        snprintf(s_format_msg, sizeof(s_format_msg), "SD card formatted as FAT32 (%.1f GB)%s",
+                 total / 1e9, cal && !cal_kept ? ". The calibration file could not be put back" : "");
+    } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_RESPONSE) {
+        snprintf(s_format_msg, sizeof(s_format_msg), "No SD card answering; check it is pushed in");
+    } else {
+        snprintf(s_format_msg, sizeof(s_format_msg), "Format failed (%s); try the card in a PC", esp_err_to_name(err));
+    }
+    ESP_LOGW(TAG, "%s (%.1f s)", s_format_msg, (esp_timer_get_time() - t0) / 1e6);
+    s_sd_ok = mounted;
+    s_formatting = false;
+    vTaskDelete(NULL);
+}
+
+esp_err_t rawlog_sd_format(void)
+{
+    taskENTER_CRITICAL(&s_fmt_mux);
+    bool refuse = s_active || s_formatting || scan_busy();
+    if (!refuse) s_formatting = true;
+    taskEXIT_CRITICAL(&s_fmt_mux);
+    if (refuse) return ESP_ERR_INVALID_STATE;
+    s_format_msg[0] = 0;
+    if (xTaskCreatePinnedToCore(format_task, "sdformat", 6144, NULL, 5, NULL, 0) != pdPASS) {
+        s_formatting = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+const char *rawlog_sd_state(void)
+{
+    if (s_formatting) return "formatting";
+    if (s_sd_ok) return "ok";
+    return s_sd_err == ESP_FAIL ? "not_fat32" : "none";
+}
+
+const char *rawlog_sd_format_result(void) { return s_formatting ? "" : s_format_msg; }
 
 static void sanitize(char *dst, size_t n, const char *src)
 {
@@ -274,7 +405,10 @@ void rawlog_event(int64_t t_us, uint16_t code, const char *text)
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len)
 {
     if (!s_sd_ok) return ESP_ERR_INVALID_STATE;
-    if (s_active) return ESP_ERR_INVALID_STATE;
+    taskENTER_CRITICAL(&s_fmt_mux);
+    bool refuse = s_active || s_formatting;
+    taskEXIT_CRITICAL(&s_fmt_mux);
+    if (refuse) return ESP_ERR_INVALID_STATE;
     char p[48], n[48];
     sanitize(p, sizeof(p), project);
     sanitize(n, sizeof(n), name);
@@ -328,7 +462,8 @@ esp_err_t rawlog_init(void)
     s_ring = xRingbufferCreateWithCaps(RING_BYTES, RINGBUF_TYPE_NOSPLIT, MALLOC_CAP_SPIRAM);
     s_iobuf = heap_caps_malloc(64 * 1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (!s_ring || !s_iobuf) return ESP_ERR_NO_MEM;
-    s_sd_ok = mount_sd() == ESP_OK;
+    s_sd_err = mount_sd();
+    s_sd_ok = s_sd_err == ESP_OK;
     xTaskCreatePinnedToCore(writer_task, "rawlog", 6144, NULL, 10, NULL, 0);
     return s_sd_ok ? ESP_OK : ESP_FAIL;
 }
