@@ -99,13 +99,17 @@ void captive_init(esp_netif_t *ap_netif)
     // JSON API (RFC 8908), and a plain page there can stop the pop-up on
     // some iPhones. The classic "is there internet?" check works everywhere.
     // Hotspot address (default would be 192.168.4.1). DHCP must be stopped
-    // to change it; it starts again with the hotspot.
+    // to change it, then started again: the hotspot isn't up yet, so the
+    // start only re-arms it and it really starts with the hotspot. Without
+    // that start it stays off and phones can't get an address.
     esp_netif_ip_info_t ip = {0};
     ip.ip.addr = ip.gw.addr = lwip_htonl(AP_IP);
     ip.netmask.addr = lwip_htonl(AP_MASK);
     esp_netif_dhcps_stop(ap_netif);
     esp_err_t err = esp_netif_set_ip_info(ap_netif, &ip);
     if (err != ESP_OK) ESP_LOGE(TAG, "hotspot address not set (%s)", esp_err_to_name(err));
+    err = esp_netif_dhcps_start(ap_netif);
+    if (err != ESP_OK) ESP_LOGE(TAG, "hotspot DHCP not started (%s)", esp_err_to_name(err));
     xTaskCreatePinnedToCore(dns_task, "dns", 3072, NULL, 3, NULL, 0);
 }
 
