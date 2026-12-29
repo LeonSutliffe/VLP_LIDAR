@@ -178,7 +178,7 @@ class FirmwareTab(QWidget):
         g.addLayout(pr, 2, 1, 1, 2)
         g.addWidget(QLabel("Scanner WiFi address"), 3, 0)
         self.addr = QLineEdit(settings.get("scanner_addr") or ota.DEFAULT_ADDR)
-        self.addr.setToolTip("192.168.4.1 on the scanner's own hotspot, or its home WiFi address")
+        self.addr.setToolTip("4.3.2.1 on the scanner's own hotspot, or its home WiFi address")
         self.addr.editingFinished.connect(lambda: settings.set("scanner_addr", self.addr.text().strip()))
         g.addWidget(self.addr, 3, 1)
         lay.addLayout(g)

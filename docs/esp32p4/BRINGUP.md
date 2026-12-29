@@ -34,7 +34,7 @@ After that, no cable:
    password** (the default `vlplidar1` is public in this repo), restart,
    rejoin with the new one.
 2. Either the PC app's Firmware tab → **Build + update over WiFi** (scanner
-   address 192.168.4.1 on its hotspot, or its home WiFi address), or phone
+   address 4.3.2.1 on its hotspot, or its home WiFi address), or phone
    page → Settings → Firmware update → pick `build/vlp_head.bin`.
 3. The scanner checks the file (must be a `vlp_head` build for this chip,
    with a valid checksum), writes the spare slot, restarts on it. If the new
@@ -52,7 +52,7 @@ Expect in the log: `settings: ok`, `SD card` (ok if a FAT32 card is in),
 for now), `WiFi / phone page: ok`.
 
 - **WiFi**: join the `VLP_LIDAR` hotspot (password `vlplidar1`) and open
-  http://192.168.4.1. If WiFi fails to start, the on-board ESP32-C6 may need
+  http://4.3.2.1 (most phones open it by themselves as a WiFi sign-in page). If WiFi fails to start, the on-board ESP32-C6 may need
   its esp_hosted slave firmware updated to match; scanning still works via
   the button meanwhile.
 - **SD card** must be **FAT32** (cards over 32 GB come as exFAT; reformat).

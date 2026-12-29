@@ -104,12 +104,12 @@ static const char *static_ip_check(const char *ip_s, const char *gw_s, const cha
     if ((gw & m) != (ip & m)) return "Gateway must be on the same network as the static IP";
     if (gw == ip) return "Gateway can't be the scanner's own address";
     uint32_t eth = lwip_ntohl(ipaddr_addr(CONFIG_VLP_ETH_IP));
-    uint32_t ap = lwip_ntohl(ipaddr_addr("192.168.4.1"));
+    uint32_t ap = lwip_ntohl(ipaddr_addr(VLP_AP_IP_STR));
     // Clash if either network contains the other's addresses.
     if ((eth & m) == (ip & m) || (ip & 0xFFFFFF00u) == (eth & 0xFFFFFF00u))
         return "Static IP clashes with the lidar network (" CONFIG_VLP_ETH_IP ")";
     if ((ap & m) == (ip & m) || (ip & 0xFFFFFF00u) == (ap & 0xFFFFFF00u))
-        return "Static IP clashes with the scanner hotspot (192.168.4.x)";
+        return "Static IP clashes with the scanner hotspot (" VLP_AP_IP_STR ")";
     if (out) *out = i;
     return NULL;
 }
@@ -150,7 +150,7 @@ static esp_err_t wifi_start(const vlp_settings_t *c)
     }
     err = esp_wifi_start();
     if (err == ESP_OK && c->wifi_ssid[0]) esp_wifi_connect();
-    ESP_LOGI(TAG, "hotspot %s (http://192.168.4.1)", CONFIG_VLP_AP_SSID);
+    ESP_LOGI(TAG, "hotspot %s (http://" VLP_AP_IP_STR ")", CONFIG_VLP_AP_SSID);
     return err;
 }
 

@@ -1,14 +1,14 @@
 // Hotspot "sign-in" pop-up: phones and laptops that join the scanner's own
 // hotspot open the phone page by themselves, like a hotel WiFi login page.
 //
-// How: the hotspot's DHCP hands out 192.168.4.1 as the DNS server (lwIP's
-// default). The tiny DNS server below answers
-// every name with 192.168.4.1, so the phone's "is there internet?" check
+// How: the hotspot's DHCP hands out its own address (4.3.2.1, see
+// vlp_head.h) as the DNS server (lwIP's default). The tiny DNS server below
+// answers every name with that address, so the phone's "is there internet?" check
 // (captive.apple.com, connectivitycheck.gstatic.com, msftconnecttest.com...)
 // lands on our web server, which redirects any unknown page to the phone page.
 //
 // Only hotspot clients are touched: the DNS server ignores anything not from
-// 192.168.4.x and the redirect only happens on connections to 192.168.4.1.
+// the hotspot network and the redirect only happens on hotspot connections.
 // Clients on the home WiFi use their router's DNS and get a plain 404.
 #include <string.h>
 #include "esp_http_server.h"
@@ -22,14 +22,14 @@
 
 static const char *TAG = "captive";
 
-#define AP_IP      0xC0A80401u   // 192.168.4.1 (host order)
-#define AP_NET     0xC0A80400u
+#define AP_IP      VLP_AP_IP_HOST
 #define AP_MASK    0xFFFFFF00u
-#define PAGE_URL   "http://192.168.4.1/?from=hotspot"
+#define AP_NET     (AP_IP & AP_MASK)
+#define PAGE_URL   "http://" VLP_AP_IP_STR "/?from=hotspot"
 
 static bool on_hotspot_net(uint32_t ip_host_order) { return (ip_host_order & AP_MASK) == AP_NET; }
 
-// ---------- DNS: every A query -> 192.168.4.1 ----------
+// ---------- DNS: every A query -> the hotspot address ----------
 // Builds the answer in place. Returns its length, or 0 to stay silent.
 static int dns_answer(uint8_t *p, int len, int cap)
 {
@@ -50,7 +50,8 @@ static int dns_answer(uint8_t *p, int len, int cap)
     p[6] = p[7] = p[8] = p[9] = p[10] = p[11] = 0;          // answers / authority / additional = 0
     if (qtype == 1 && (qclass & 0x7FFF) == 1) {             // A, IN: answer with our address
         if (i + 16 > cap) return 0;
-        static const uint8_t rr[16] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 168, 4, 1};
+        static const uint8_t rr[16] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, AP_IP >> 24, (AP_IP >> 16) & 0xFF,
+                                       (AP_IP >> 8) & 0xFF, AP_IP & 0xFF};
         memcpy(p + i, rr, sizeof(rr));
         i += sizeof(rr);
         p[7] = 1;
@@ -97,7 +98,14 @@ void captive_init(esp_netif_t *ap_netif)
     // No DHCP option 114 on purpose: phones expect it to point at an HTTPS
     // JSON API (RFC 8908), and a plain page there can stop the pop-up on
     // some iPhones. The classic "is there internet?" check works everywhere.
-    (void)ap_netif;
+    // Hotspot address (default would be 192.168.4.1). DHCP must be stopped
+    // to change it; it starts again with the hotspot.
+    esp_netif_ip_info_t ip = {0};
+    ip.ip.addr = ip.gw.addr = lwip_htonl(AP_IP);
+    ip.netmask.addr = lwip_htonl(AP_MASK);
+    esp_netif_dhcps_stop(ap_netif);
+    esp_err_t err = esp_netif_set_ip_info(ap_netif, &ip);
+    if (err != ESP_OK) ESP_LOGE(TAG, "hotspot address not set (%s)", esp_err_to_name(err));
     xTaskCreatePinnedToCore(dns_task, "dns", 3072, NULL, 3, NULL, 0);
 }
 
@@ -160,7 +168,7 @@ bool captive_wrong_host(httpd_req_t *r)
     if (httpd_req_get_hdr_value_str(r, "Host", host, sizeof(host)) != ESP_OK) return false;
     char *colon = strchr(host, ':');
     if (colon) *colon = 0;
-    return strcmp(host, "192.168.4.1") != 0 && req_on_hotspot(r);
+    return strcmp(host, VLP_AP_IP_STR) != 0 && req_on_hotspot(r);
 }
 esp_err_t captive_redirect(httpd_req_t *r) { return redirect(r); }
 

@@ -166,6 +166,11 @@ int battery_pct(void);           // rough charge left, -1 if no divider fitted
 // ---------- WiFi + phone page (webui.c) ----------
 esp_err_t webui_init(void);
 const char *webui_ip(void);
+// The hotspot's own address. A public-looking one on purpose: some Android
+// phones skip the sign-in pop-up when the check address answers with a
+// private one (192.168.x.x). Nothing on the hotspot reaches the internet.
+#define VLP_AP_IP_STR "4.3.2.1"
+#define VLP_AP_IP_HOST 0x04030201u   // same, as a number (host order)
 // Hotspot sign-in pop-up (captive.c): DNS + redirect for hotspot clients only.
 struct esp_netif_obj;
 struct httpd_req;

@@ -17,7 +17,7 @@ _DEFAULTS = {
     "idf_profile": "",
     "port": "",
     "baud": 115200,
-    "scanner_addr": "192.168.4.1",
+    "scanner_addr": "4.3.2.1",
 }
 
 

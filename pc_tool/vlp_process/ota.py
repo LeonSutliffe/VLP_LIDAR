@@ -13,7 +13,7 @@ import os
 import time
 
 APP_MAGIC = 0xE9            # ESP image header
-DEFAULT_ADDR = "192.168.4.1"  # the scanner's own hotspot
+DEFAULT_ADDR = "4.3.2.1"  # the scanner's own hotspot
 
 
 def _host_port(addr: str) -> tuple[str, int]:
