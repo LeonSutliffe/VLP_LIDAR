@@ -636,7 +636,18 @@ static void write_item(const item_hdr_t *h, const uint8_t *payload)
     uint32_t dst = h->dport == HEAD_PORT ? h->src_ip : s_dst_ip;
     pcap_udp_headers(hdr, ts, h->src_ip, dst, h->sport, h->dport, h->len);
     int64_t t0 = esp_timer_get_time();
-    if (fwrite(hdr, 1, sizeof(hdr), s_file) != sizeof(hdr) || fwrite(payload, 1, h->len, s_file) != h->len) {
+    errno = 0;
+    size_t w1 = fwrite(hdr, 1, sizeof(hdr), s_file);
+    size_t w2 = w1 == sizeof(hdr) ? fwrite(payload, 1, h->len, s_file) : 0;
+    if (w1 != sizeof(hdr) || w2 != h->len) {
+        if (!s_stats.write_error) {
+            uint64_t total = 0, free_b = 0;
+            esp_vfs_fat_info(MOUNT, &total, &free_b);
+            ESP_LOGE(TAG, "SD write failed: errno %d (%s), wrote %u/%u + %u/%u, port %u, %llu B into part %u, card free %llu MB",
+                     errno, strerror(errno), (unsigned)w1, (unsigned)sizeof(hdr), (unsigned)w2, (unsigned)h->len,
+                     (unsigned)h->dport, (unsigned long long)s_part_bytes, (unsigned)s_stats.parts,
+                     (unsigned long long)(free_b >> 20));
+        }
         s_stats.write_error = true;
     }
     if (esp_timer_get_time() - t0 > STALL_US) s_stats.sd_stalls++;
@@ -697,8 +708,14 @@ static void writer_task(void *arg)
         }
         int64_t now = esp_timer_get_time();
         if (s_file && now - last_sync > FSYNC_EVERY_US) {
-            fflush(s_file);
-            fsync(fileno(s_file));
+            errno = 0;
+            int fe = fflush(s_file);
+            int se = fe == 0 ? fsync(fileno(s_file)) : 0;
+            if ((fe || se) && !s_stats.write_error) {
+                ESP_LOGE(TAG, "SD %s failed: errno %d (%s), %llu B into part %u", fe ? "flush" : "fsync", errno,
+                         strerror(errno), (unsigned long long)s_part_bytes, (unsigned)s_stats.parts);
+                s_stats.write_error = true;
+            }
             last_sync = now;
         }
     }
