@@ -13,6 +13,7 @@
 typedef struct {
     char project[48];
     char scan_name[48];        // name for the next scan; cleared after use
+    char note[128];            // free text for the next scan's header; cleared after use
     float rpm;
     uint32_t duration_s;
     uint8_t direction;         // 0 or 1, MKS direction bit
@@ -120,6 +121,12 @@ uint64_t rawlog_sd_total_bytes(void);
 esp_err_t rawlog_sd_format(void);
 const char *rawlog_sd_state(void);          // ok | not_fat32 | none | formatting
 const char *rawlog_sd_format_result(void);  // last format's message, "" if none
+// Phone Settings -> SD card scan list. Both refuse (INVALID_STATE) while a
+// scan, format or card check is using the card; NOT_FOUND = no card / no
+// such scan; INVALID_ARG = not a "<project>/<scan>" name (scanpath.h).
+struct cJSON;
+esp_err_t rawlog_list_scans(struct cJSON *out);   // appends {path, bytes, time}
+esp_err_t rawlog_delete_scan(const char *rel);
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
 // Highest scan number in any <project>/<NNNN_...> folder on the card, 0 if none.
 uint32_t rawlog_highest_scan_number(void);

@@ -66,6 +66,7 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
   "format": "vlp_lidar_raw", "version": 1,
   "firmware": "0.1.0",
   "project": "home", "scan_name": "0007_20261206_101500", "scan_number": 7,
+  "note": "kitchen, door open",
   "calibration": false,
   "rpm": 2.0, "duration_s": 60, "direction": 0,
   "encoder_counts_per_rev": 16384, "encoder_sign": 1,
@@ -76,6 +77,11 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
   "mount": { "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "...": "..." }
 }
 ```
+
+`note` is optional: free text (up to 127 bytes of UTF-8) typed on the phone
+page for the next scan. The head clears it once a scan has used it, so it is
+never carried onto a later scan; a calibration scan leaves it out and keeps
+it for the next real scan. The FOOTER (and so `scan.json`) repeats it.
 
 `mount` is optional. At the start of every scan the head reads
 `/sdcard/vlp_calibration.json` (written by the PC app, or by the head itself
