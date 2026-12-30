@@ -98,7 +98,7 @@ uint64_t rawlog_sd_total_bytes(void)
 // switch) left alone. Tested 2026-12-29: a 64 GB card mounts this way; a
 // 16 GB card that reads fine on a PC never finishes power-up in this slot
 // whatever the bus setup or supply, so some cards just don't work here.
-// Tries the fast bus first and falls back to slower ones, keeping the first
+// Tries 1-bit 40 MHz first (see SD_TRIES) and falls back to slower ones, keeping the first
 // that works.
 static sd_pwr_ctrl_handle_t s_sd_pwr;
 static const char *s_bus = "";   // bus setup the card is mounted with
@@ -109,12 +109,17 @@ typedef struct {
     int freq_khz;
 } sd_try_t;
 
+// 1-bit only: on Leon's P4-NANO every 4-bit setup (40, 20 and 10 MHz)
+// failed sustained writes with EIO after 7-9 s and knocked the C6 WiFi link
+// over at the same moment, while 1-bit 20 MHz wrote 300 MB cleanly
+// (self-test, 2026-12-30). Single return needs ~1 MB/s, dual ~1.9 MB/s.
 static const sd_try_t SD_TRIES[] = {
-    {"4-bit 40 MHz", 4, SDMMC_FREQ_HIGHSPEED},
-    {"4-bit 20 MHz", 4, SDMMC_FREQ_DEFAULT},
+    {"1-bit 40 MHz", 1, SDMMC_FREQ_HIGHSPEED},
     {"1-bit 20 MHz", 1, SDMMC_FREQ_DEFAULT},
-    {"4-bit 10 MHz", 4, 10000},
+    {"1-bit 10 MHz", 1, 10000},
+    {"4-bit 40 MHz (test only)", 4, SDMMC_FREQ_HIGHSPEED},
 };
+#define SD_TRIES_AUTO 3   // the 4-bit entry is only used by the self-test
 
 static esp_err_t sd_try(const sd_try_t *t, bool format_if_unreadable)
 {
@@ -187,7 +192,7 @@ static esp_err_t mount_sd(void)
         if (err != ESP_OK) ESP_LOGE(TAG, "SD LDO 4 setup failed: %s", esp_err_to_name(err));
     }
 
-    for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
+    for (size_t i = 0; i < SD_TRIES_AUTO; i++) {
         const sd_try_t *t = &SD_TRIES[i];
         err = sd_try(t, false);
         if (err == ESP_OK && sd_write_test() != ESP_OK) {
@@ -257,7 +262,7 @@ static esp_err_t mount_for_format(bool *formatted)
 {
     *formatted = false;
     esp_err_t err = ESP_ERR_NOT_FOUND;
-    for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
+    for (size_t i = 0; i < SD_TRIES_AUTO; i++) {
         err = sd_try(&SD_TRIES[i], false);
         if (err == ESP_OK) return ESP_OK;
         if (err == ESP_FAIL) {
