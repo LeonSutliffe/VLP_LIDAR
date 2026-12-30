@@ -50,8 +50,12 @@ def ray_box_distance(origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
 def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float = 0.5,
              dual: bool = False, vlp_rpm: float = 600.0, mount=None, drift_ppm: float = 40.0,
              vlp_clock_start_us: float = 3_599_000_000.0, seed: int = 1,
-             header_extra: dict | None = None) -> dict:
-    """Returns the true clock parameters, for tests."""
+             header_extra: dict | None = None, bump: dict | None = None) -> dict:
+    """Returns the true clock parameters, for tests.
+
+    bump: knock the tripod partway through, e.g. {"at_s": 3.0, "shift_m":
+    [0.02, 0, 0], "tilt_deg": 0.3} (seconds after the head starts moving;
+    tilt is about the room's x axis). The room stays put, the scanner moves."""
     rng = np.random.default_rng(seed)
     mount = mount or {"mount_x": 0.03, "mount_y": 0.0, "mount_z": 0.12,
                       "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "mount_yaw_deg": 0.0}
@@ -65,6 +69,12 @@ def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float
     pre_s, post_s = 0.3, 0.3
     total_s = pre_s + 2 * ramp_s + duration_s + post_s
     motion_t0_p4 = to_p4(vlp_clock_start_us) + pre_s * 1e6
+
+    if bump:
+        bump_t_p4 = motion_t0_p4 + float(bump.get("at_s", 0.0)) * 1e6
+        bump_r = euler_zyx_matrix(math.radians(float(bump.get("tilt_deg", 0.0))), 0.0,
+                                  math.radians(float(bump.get("twist_deg", 0.0))))
+        bump_t = np.asarray(bump.get("shift_m", (0.0, 0.0, 0.0)), dtype=np.float64)
 
     def head_at_p4(t_p4_us):
         return head_angle_deg((np.asarray(t_p4_us) - motion_t0_p4) / 1e6, rpm, ramp_s, duration_s)
@@ -112,9 +122,12 @@ def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float
                 head = np.radians(head_at_p4(to_p4(t_fire)))
                 c, s = np.cos(head), np.sin(head)
 
+                bumped = bool(bump) and to_p4(tb) >= bump_t_p4
+
                 def to_world(p):
                     q = (p + np.array([0.0, 0.0, OPTICAL_OFFSET_M])) @ r_mount.T + t_mount
-                    return np.stack([q[:, 0] * c - q[:, 1] * s, q[:, 0] * s + q[:, 1] * c, q[:, 2]], axis=1)
+                    w_ = np.stack([q[:, 0] * c - q[:, 1] * s, q[:, 0] * s + q[:, 1] * c, q[:, 2]], axis=1)
+                    return w_ @ bump_r.T + bump_t if bumped else w_
 
                 o_w = to_world(orig_s)
                 d_w = to_world(orig_s + dirs_s) - o_w

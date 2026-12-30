@@ -52,6 +52,19 @@ Dual-return scans keep both returns.
 - The "Mount from" column says where each scan's values come from:
   embedded in the scan, a file in the scan folder, or the app settings.
 
+### Bump check (did the tripod move?)
+
+Every full turn of the head sees the whole room, so while a scan converts
+the app keeps a thinned copy of the first and the last full turn and lines
+the last one up with the first. If the scanner was knocked partway
+through, the status turns orange ("⚠ tripod moved: 15 mm, 0.20°"), a
+pop-up lists those scans when the batch ends, and hovering the status
+shows the shift in x/y/z, tilt and twist. The numbers are also in
+`process_report.json` and the LAZ/E57 scan info under `bump_check`.
+It needs at least 2 full turns. It warns above 10 mm or 0.1°
+(`WARN_SHIFT_MM` / `WARN_ROTATION_DEG` in `bumpcheck.py`); these are first
+guesses, to be tuned on real scans.
+
 ### Bottom cut
 
 Under the preview, tick **Show bottom-cut window** and adjust the two

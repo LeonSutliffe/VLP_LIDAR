@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from . import __version__, calib, pipeline, records
+from . import __version__, bumpcheck, calib, pipeline, records
 from . import mount as mountmod
 from .pcapio import read_udp_records, scan_parts
 
@@ -139,6 +139,7 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
                 raise ValueError(f"unknown format {fmt!r}")
             tmps[fmt] = tmp
 
+        bump = bumpcheck.BumpCheck(proc)
         label = "converting" if writers else "decoding"
         for res in proc.chunks(progress=lambda f, t="": say(0.05 + 0.9 * f, f"{label} ({proc.stats['chunks']}/{proc.n_chunks})")):
             for fmt, w in writers.items():
@@ -146,8 +147,14 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
                     w.append([res.xyz[:, 0], res.xyz[:, 1], res.xyz[:, 2], res.intensity])
                 else:
                     w.append(res.xyz, res.intensity, ring=res.ring, return_idx=res.return_idx, t_s=res.t_s)
+            bump.add(res)
             del res
 
+        say(0.95, "checking for tripod movement")
+        try:
+            proc.stats["bump_check"] = bump.result()
+        except Exception as e:  # noqa: BLE001 - never lose a conversion to the check
+            proc.stats["bump_check"] = {"checked": False, "moved": False, "note": f"check failed: {e}"}
         info["stats"] = proc.stats
         say(0.96, "finishing files")
         written = {}
@@ -200,8 +207,15 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
         report["outputs"] = write_outputs(proc, scan, targets, info, progress=say)
         report["stats"] = proc.stats
     report["seconds"] = round(time.time() - t0, 1)
+    warnings = []
+    bc = (report.get("stats") or {}).get("bump_check") or {}
+    if bc.get("moved"):
+        report["bump_warning"] = bumpcheck.summary(bc)
+        warnings.append(report["bump_warning"])
     if scan.footer is None:
-        report["warning"] = "scan has no footer (power lost mid-scan?); processed what was recorded"
+        warnings.append("scan has no footer (power lost mid-scan?); processed what was recorded")
+    if warnings:
+        report["warning"] = "; ".join(warnings)
     try:
         with open(os.path.join(scan_dir, REPORT_FILE), "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, default=str)
