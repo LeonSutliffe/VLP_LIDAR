@@ -58,6 +58,7 @@ static uint8_t *s_iobuf;
 
 static esp_err_t s_sd_err = ESP_ERR_INVALID_STATE;   // last mount result
 static volatile bool s_formatting;
+static volatile bool s_probing;   // sd_watch is mounting or checking the card
 static char s_format_msg[96];
 static portMUX_TYPE s_fmt_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -124,9 +125,12 @@ static esp_err_t mount_sd(void)
     gpio_set_level(CONFIG_VLP_SD_PWR_EN_GPIO, 0);
     vTaskDelay(pdMS_TO_TICKS(50));
 #endif
-    sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
-    esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_sd_pwr);
-    if (err != ESP_OK) ESP_LOGE(TAG, "SD LDO 4 setup failed: %s", esp_err_to_name(err));
+    esp_err_t err;
+    if (s_sd_pwr == NULL) {
+        sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
+        err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_sd_pwr);
+        if (err != ESP_OK) ESP_LOGE(TAG, "SD LDO 4 setup failed: %s", esp_err_to_name(err));
+    }
 
     for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
         const sd_try_t *t = &SD_TRIES[i];
@@ -248,10 +252,94 @@ static void format_task(void *arg)
     vTaskDelete(NULL);
 }
 
+// ---------- Card inserted or removed while running ----------
+// The P4-NANO slot has no card-detect line, so sd_watch polls every 3 s
+// while nothing else is using the card (no scan, no format):
+// - no card mounted: one quick probe at the fastest bus setup (about 30 ms
+//   when the slot is empty). Anything that answers gets the full mount, so a
+//   slow card still falls back to the slower setups.
+// - card mounted: a status command (CMD13). Two misses in a row = removed,
+//   so it is unmounted and the phone shows "No SD card".
+// Either way the scan task reloads the calibration file, since it belongs
+// to the card. Pulling the card mid-scan can't be made safe; the scan task
+// faults on the first failed write instead (see scan.c).
+#define SD_WATCH_MS 3000
+static const char *SD_QUIET_TAGS[] = {"sdmmc_common", "sdmmc_init", "sdmmc_sd", "vfs_fat_sdmmc", "sdmmc_cmd"};
+
+static void sd_logs_quiet(bool quiet)
+{
+    for (size_t i = 0; i < sizeof SD_QUIET_TAGS / sizeof SD_QUIET_TAGS[0]; i++)
+        esp_log_level_set(SD_QUIET_TAGS[i], quiet ? ESP_LOG_NONE : ESP_LOG_INFO);
+}
+
+// Wait (up to 3 s) for a running probe to finish before taking the card.
+static void wait_probe(void)
+{
+    for (int i = 0; i < 300 && s_probing; i++) vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+static void sd_watch_task(void *arg)
+{
+    int misses = 0;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(SD_WATCH_MS));
+        taskENTER_CRITICAL(&s_fmt_mux);
+        bool go = !s_active && !s_formatting;
+        if (go) s_probing = true;
+        taskEXIT_CRITICAL(&s_fmt_mux);
+        if (!go) continue;
+        if (scan_busy()) {
+            s_probing = false;
+            continue;
+        }
+        bool changed = false;
+        if (s_sd_ok) {
+            if (sdmmc_get_status(s_card) == ESP_OK) {
+                misses = 0;
+            } else if (++misses >= 2) {
+                misses = 0;
+                s_sd_ok = false;
+                esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+                s_card = NULL;
+                s_sd_err = ESP_ERR_NOT_FOUND;
+                ESP_LOGW(TAG, "SD card removed");
+                changed = true;
+            }
+        } else {
+            sd_logs_quiet(true);
+            esp_err_t err = sd_try(&SD_TRIES[0], false);
+            sd_logs_quiet(false);
+            if (err == ESP_ERR_TIMEOUT) {
+                // Empty slot (or a card that never answers).
+                if (s_sd_err == ESP_FAIL) ESP_LOGI(TAG, "unusable SD card removed");
+                s_sd_err = err;
+            } else if (err == ESP_OK) {
+                ESP_LOGI(TAG, "SD card inserted and mounted");
+                sdmmc_card_print_info(stdout, s_card);
+                s_sd_err = ESP_OK;
+                s_sd_ok = true;
+                changed = true;
+            } else if (!(err == ESP_FAIL && s_sd_err == ESP_FAIL)) {
+                // Something answered: full mount, with the slower fallbacks.
+                ESP_LOGI(TAG, "SD card inserted");
+                err = mount_sd();
+                s_sd_err = err;
+                if (err == ESP_OK) {
+                    s_sd_ok = true;
+                    changed = true;
+                }
+            }
+        }
+        s_probing = false;
+        if (changed) scan_command(CMD_RELOAD_CALIBRATION);
+    }
+}
+
 esp_err_t rawlog_sd_format(void)
 {
+    wait_probe();
     taskENTER_CRITICAL(&s_fmt_mux);
-    bool refuse = s_active || s_formatting || scan_busy();
+    bool refuse = s_active || s_formatting || s_probing || scan_busy();
     if (!refuse) s_formatting = true;
     taskEXIT_CRITICAL(&s_fmt_mux);
     if (refuse) return ESP_ERR_INVALID_STATE;
@@ -404,9 +492,10 @@ void rawlog_event(int64_t t_us, uint16_t code, const char *text)
 
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len)
 {
+    wait_probe();
     if (!s_sd_ok) return ESP_ERR_INVALID_STATE;
     taskENTER_CRITICAL(&s_fmt_mux);
-    bool refuse = s_active || s_formatting;
+    bool refuse = s_active || s_formatting || s_probing;
     taskEXIT_CRITICAL(&s_fmt_mux);
     if (refuse) return ESP_ERR_INVALID_STATE;
     char p[48], n[48];
@@ -465,5 +554,6 @@ esp_err_t rawlog_init(void)
     s_sd_err = mount_sd();
     s_sd_ok = s_sd_err == ESP_OK;
     xTaskCreatePinnedToCore(writer_task, "rawlog", 6144, NULL, 10, NULL, 0);
+    xTaskCreatePinnedToCore(sd_watch_task, "sdwatch", 4096, NULL, 3, NULL, 0);
     return s_sd_ok ? ESP_OK : ESP_FAIL;
 }
