@@ -337,6 +337,8 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "sd_ok", rawlog_sd_ok());
     cJSON_AddStringToObject(j, "sd_state", rawlog_sd_state());
     cJSON_AddStringToObject(j, "sd_format_result", rawlog_sd_format_result());
+    cJSON_AddStringToObject(j, "sd_bus", rawlog_sd_bus());
+    cJSON_AddStringToObject(j, "sd_selftest", rawlog_sd_selftest_result());
     cJSON_AddBoolToObject(j, "backup_offer", backup_offer());
     cJSON_AddNumberToObject(j, "sd_free_mb", (double)(rawlog_sd_free_bytes() / (1024 * 1024)));
     cJSON_AddNumberToObject(j, "sd_total_mb", (double)(rawlog_sd_total_bytes() / (1024 * 1024)));
@@ -557,6 +559,18 @@ static esp_err_t h_sd_format(httpd_req_t *r)
     esp_err_t err = rawlog_sd_format();
     return ok(r, err, err == ESP_OK ? "Formatting the SD card..."
                      : err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Could not start the format");
+}
+
+// POST /api/sd_selftest {"mb":N}: hidden SD write test (no motor, no
+// recording). Result in /api/status "sd_selftest".
+static esp_err_t h_sd_selftest(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    cJSON *mb = j ? cJSON_GetObjectItem(j, "mb") : NULL;
+    uint32_t n = cJSON_IsNumber(mb) ? (uint32_t)mb->valuedouble : 200;
+    cJSON_Delete(j);
+    esp_err_t err = rawlog_sd_selftest(n);
+    return ok(r, err, err == ESP_OK ? "SD write test started" : "Not now (no card, or scanning/formatting)");
 }
 
 // GET /api/scans: Settings -> SD card scan list.
@@ -843,6 +857,7 @@ esp_err_t webui_init(void)
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
         {.uri = "/api/battery_calibrate", .method = HTTP_POST, .handler = h_battery_cal},
         {.uri = "/api/sd_format", .method = HTTP_POST, .handler = h_sd_format},
+        {.uri = "/api/sd_selftest", .method = HTTP_POST, .handler = h_sd_selftest},
         {.uri = "/api/scans", .method = HTTP_GET, .handler = h_scans},
         {.uri = "/api/scans/delete", .method = HTTP_POST, .handler = h_scan_delete},
         {.uri = "/api/return_mode", .method = HTTP_POST, .handler = h_return_mode},

@@ -101,6 +101,7 @@ uint64_t rawlog_sd_total_bytes(void)
 // Tries the fast bus first and falls back to slower ones, keeping the first
 // that works.
 static sd_pwr_ctrl_handle_t s_sd_pwr;
+static const char *s_bus = "";   // bus setup the card is mounted with
 
 typedef struct {
     const char *name;
@@ -198,6 +199,7 @@ static esp_err_t mount_sd(void)
         }
         if (err == ESP_OK) {
             ESP_LOGI(TAG, "SD card mounted (%s, write test ok)", t->name);
+            s_bus = t->name;
             sdmmc_card_print_info(stdout, s_card);
             return ESP_OK;
         }
@@ -437,6 +439,80 @@ static void sd_watch_task(void *arg)
     }
 }
 
+// ---------- SD write self-test (hidden: POST /api/sd_selftest {"mb":N}) ----------
+// Writes N MB the way a scan does (1264-byte records from PSRAM through the
+// 64 KB stdio buffer, fsync every 2 s), with the motor and lidar recording
+// idle, then deletes the file. Tells a card/slot/driver fault apart from
+// motor noise.
+static volatile bool s_selftest;
+static char s_selftest_msg[128];
+static uint32_t s_selftest_mb;
+
+static void selftest_task(void *arg)
+{
+    const char *path = MOUNT "/.vlp_selftest";
+    uint8_t *rec = heap_caps_malloc(1264, MALLOC_CAP_SPIRAM);
+    FILE *f = rec ? fopen(path, "wb") : NULL;
+    uint64_t target = (uint64_t)s_selftest_mb << 20, done = 0;
+    int64_t t0 = esp_timer_get_time(), last_sync = t0;
+    int e = 0;
+    const char *what = NULL;
+    if (!f) { e = errno; what = "open"; }
+    else setvbuf(f, (char *)s_iobuf, _IOFBF, 64 * 1024);
+    for (uint32_t i = 0; f && !what && done < target; i++) {
+        memset(rec, (uint8_t)i, 1264);
+        errno = 0;
+        if (fwrite(rec, 1, 1264, f) != 1264) { e = errno; what = "write"; break; }
+        done += 1264;
+        int64_t now = esp_timer_get_time();
+        if (now - last_sync > FSYNC_EVERY_US) {
+            errno = 0;
+            if (fflush(f) || fsync(fileno(f))) { e = errno; what = "flush"; break; }
+            last_sync = now;
+        }
+    }
+    if (f) {
+        errno = 0;
+        if (!what && (fflush(f) || fsync(fileno(f)))) { e = errno; what = "flush"; }
+        fclose(f);
+    }
+    unlink(path);
+    free(rec);
+    double secs = (esp_timer_get_time() - t0) / 1e6;
+    if (what)
+        snprintf(s_selftest_msg, sizeof s_selftest_msg, "FAILED: %s errno %d (%s) after %.1f MB, %.1f s, bus %s", what, e,
+                 strerror(e), done / 1048576.0, secs, s_bus);
+    else
+        snprintf(s_selftest_msg, sizeof s_selftest_msg, "OK: %.0f MB in %.1f s (%.1f MB/s), bus %s", done / 1048576.0, secs,
+                 secs > 0 ? done / 1048576.0 / secs : 0, s_bus);
+    ESP_LOGW(TAG, "SD self-test %s", s_selftest_msg);
+    if (what) s_need_remount = true;
+    s_selftest = false;
+    s_formatting = false;
+    vTaskDelete(NULL);
+}
+
+esp_err_t rawlog_sd_selftest(uint32_t mb)
+{
+    wait_probe();
+    taskENTER_CRITICAL(&s_fmt_mux);
+    bool refuse = !s_sd_ok || s_active || s_formatting || s_probing || s_deleting || scan_busy();
+    if (!refuse) { s_formatting = true; s_selftest = true; }
+    taskEXIT_CRITICAL(&s_fmt_mux);
+    if (refuse) return ESP_ERR_INVALID_STATE;
+    s_selftest_mb = mb < 1 ? 1 : mb > 4000 ? 4000 : mb;
+    snprintf(s_selftest_msg, sizeof s_selftest_msg, "running (%u MB)", (unsigned)s_selftest_mb);
+    if (xTaskCreatePinnedToCore(selftest_task, "sdselftest", 6144, NULL, 5, NULL, 0) != pdPASS) {
+        s_selftest = false;
+        s_formatting = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+const char *rawlog_sd_selftest_result(void) { return s_selftest_msg; }
+const char *rawlog_sd_bus(void) { return s_sd_ok ? s_bus : ""; }
+
 esp_err_t rawlog_sd_format(void)
 {
     wait_probe();
@@ -615,6 +691,7 @@ esp_err_t rawlog_delete_scan(const char *rel)
 
 const char *rawlog_sd_state(void)
 {
+    if (s_selftest) return "testing";
     if (s_formatting) return "formatting";
     if (s_sd_ok) return "ok";
     return s_sd_err == ESP_FAIL ? "not_fat32" : "none";
