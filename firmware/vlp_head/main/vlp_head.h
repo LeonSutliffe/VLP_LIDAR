@@ -27,6 +27,8 @@ typedef struct {
     char sta_gw[16];           // "" = same network, .1
     char sta_mask[16];         // "" = 255.255.255.0
     char ap_pass[65];
+    uint8_t puck_rest;         // 1 = stop the VLP-16 (motor + lasers) when idle
+    uint8_t motor_free;        // 1 = switch the head motor off when idle (turns by hand)
 } vlp_settings_t;
 
 esp_err_t settings_init(void);
@@ -85,6 +87,15 @@ esp_err_t puck_set_return_mode(uint8_t code);
 bool puck_busy(void);
 const char *puck_result(void);          // last change's message, "" if none
 const char *puck_mode_name(uint8_t code);   // strongest / last / dual / ""
+// Resting between scans (settings puck_rest). puck_wake() asks for spin-up
+// and restarts the idle timer (returns at once). puck_resting(): set to rest
+// by us, or still spinning back up. puck_ready(): at speed and sending data.
+// puck_reachable(): a resting puck still answers its web page.
+void puck_rest_init(void);
+void puck_wake(void);
+bool puck_resting(void);
+bool puck_ready(void);
+bool puck_reachable(void);
 
 // ---------- raw logger to SD (rawlog.c) ----------
 #define REC_ENCODER 1
@@ -165,6 +176,7 @@ esp_err_t scan_command(scan_cmd_t cmd);
 // WiFi update: while held, no scan starts (button or phone).
 void scan_hold(bool on);
 bool scan_busy(void);                // a scan or encoder calibration is under way
+bool scan_motor_free(void);          // head motor switched off between scans (setting motor_free)
 void scan_get_status(scan_status_t *out);
 bool scan_calibration_stale(void);
 // The last mount calibration scan since boot (folder + lidar packet count),

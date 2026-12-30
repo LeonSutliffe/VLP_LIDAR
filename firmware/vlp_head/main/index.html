@@ -161,6 +161,12 @@
         </div>
         <div id="retmsg" style="font-size:13px;margin-top:6px"></div>
       </details>
+      <details id="idle" style="margin-top:12px">
+        <summary>Between scans</summary>
+        <label><input id="puck_rest" type="checkbox" style="width:auto" onchange="saveIdle()"> Rest the lidar (stops spinning, saves battery; scans wait for it to spin up)</label>
+        <label><input id="motor_free" type="checkbox" style="width:auto" onchange="saveIdle()"> Release the motor (head turns freely by hand)</label>
+        <div id="idlemsg" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
+      </details>
       <details id="upd" style="margin-top:12px">
         <summary>Firmware update</summary>
         <p style="color:var(--dim);font-size:13px">Pick <b>build/vlp_head.bin</b> from a firmware build (or use the PC app's
@@ -258,6 +264,17 @@ function retStatus(s, busy) {
     $('retmsg').style.color = /^(Now|Set to)/.test(s.return_mode_result) ? 'var(--dim)' : '#f66';
   }
 }
+async function saveIdle() {
+  const r = await post('settings', {puck_rest: $('puck_rest').checked, motor_free: $('motor_free').checked});
+  toast(r.message || '');
+}
+function idleStatus(s) {
+  for (const k of ['puck_rest', 'motor_free']) if (document.activeElement !== $(k)) $(k).checked = s[k];
+  const bits = [];
+  if (s.puck_resting) bits.push('Lidar is resting now');
+  if (s.motor_released) bits.push('motor is released now');
+  $('idlemsg').textContent = bits.join(', ');
+}
 async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
 async function save() {
   const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value,
@@ -317,7 +334,7 @@ async function refresh() {
     let head = s.message;
     if (s.state === 'idle') head = s.ready ? 'Ready' : ('Not ready: ' + s.not_ready);
     $('status').textContent = head;
-    const bits = [`${s.lidar_pps} lidar pkt/s`, `SD ${s.sd_free_mb} MB free`];
+    const bits = [s.puck_resting && !busy ? 'lidar resting' : `${s.lidar_pps} lidar pkt/s`, `SD ${s.sd_free_mb} MB free`];
     if (s.return_mode === 'dual') bits.push('dual return');
     bits.push(s.calibration_stale ? 'calibration due' : `${s.scans_since_calibration} scans since calibration`);
     if (busy) bits.unshift(`${s.head_deg.toFixed(1)}°`);
@@ -325,7 +342,7 @@ async function refresh() {
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
     $('stall').style.display = s.stalled ? '' : 'none';
-    calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy);
+    calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy); idleStatus(s);
     drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
@@ -378,7 +395,9 @@ function statusItems(s, busy) {
     const free = s.sd_free_mb >= 1024 ? (s.sd_free_mb / 1024).toFixed(1) + ' GB' : s.sd_free_mb + ' MB';
     if (used >= 80) add(used >= 95 ? 'bad' : 'warn', `SD card ${Math.round(used)}% full (${free} free)`);
   }
-  if (!busy && s.lidar_pps < 100)
+  if (s.puck_resting && !s.puck_reachable)
+    add('bad', 'No contact with the puck while it rests (check its power and cable)');
+  else if (!busy && s.lidar_pps < 100 && !s.puck_resting)
     add('bad', s.lidar_link ? 'No data from the puck (cable is connected: check it is powered and its IP)'
                             : 'No puck: no Ethernet link to the VLP-16 (check power and cable)');
   if (!s.mks_ok) add('bad', 'No motor: the motor driver is not answering');

@@ -24,6 +24,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     step("SD card", rawlog_init());
     step("Ethernet / VLP-16", vlp_rx_init());
+    puck_rest_init();
     step("motor driver", scan_init());
     step("button / indicator / battery", io_init());
     esp_err_t web = webui_init();

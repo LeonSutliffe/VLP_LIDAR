@@ -29,6 +29,8 @@ static const char *TAG = "scan";
 #define PRE_ROLL_US 300000LL
 #define MAX_CONSECUTIVE_ERRORS 20
 #define HEARTBEAT_MS 1000
+#define PUCK_WAKE_TIMEOUT_US 40000000LL   // puck_wake() itself gives up after 30 s
+#define MOTOR_SETTLE_MS 300               // after switching the motor back on
 #define CALIBRATION_FILE "/sdcard/vlp_calibration.json"   // written by the PC app or the phone page
 
 static QueueHandle_t s_cmds;
@@ -45,6 +47,26 @@ static mks_config_t s_drv_cfg;
 static esp_err_t s_drv_err;
 static char s_drv_msg[160];
 
+// Head motor switched off between scans (setting motor_free), so the head
+// turns by hand and the motor doesn't hum.
+static bool s_motor_free;
+bool scan_motor_free(void) { return s_motor_free; }
+
+// Switch the motor back on before anything moves it. A stall flag that the
+// driver raised while it was off (head turned by hand) is cleared.
+static esp_err_t motor_hold(void)
+{
+    if (!s_motor_free) return ESP_OK;
+    esp_err_t err = mks_set_enable(true);
+    if (err != ESP_OK) return err;
+    s_motor_free = false;
+    vTaskDelay(pdMS_TO_TICKS(MOTOR_SETTLE_MS));
+    bool stalled = false;
+    if (mks_read_stall(&stalled) == ESP_OK && stalled) mks_release_stall();
+    ESP_LOGI(TAG, "motor holding again");
+    return ESP_OK;
+}
+
 // Per-scan bookkeeping.
 static struct {
     vlp_settings_t cfg;
@@ -55,6 +77,7 @@ static struct {
     int64_t start_counts, last_counts, min_counts, max_counts;
     uint32_t enc_samples, enc_errors, consecutive_errors;
     bool user_stop;
+    int64_t t_wait;            // waiting for the puck to spin up since (0 = not waiting)
     char fault[96];
     char dir[112];
 } sc;
@@ -171,7 +194,12 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
     *stalled_out = false;
     if (puck_busy()) return "Changing the lidar return mode";
     if (!rawlog_sd_ok()) return "No SD card (must be FAT32)";
-    if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) return "No data from the VLP-16";
+    // A puck resting between scans sends nothing; begin_scan waits for it.
+    if (puck_resting()) {
+        if (!puck_reachable()) return "No contact with the VLP-16";
+    } else if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) {
+        return "No data from the VLP-16";
+    }
     uint64_t need = (uint64_t)duration_s * 2000000ULL + 50000000ULL;   // ~2 MB/s worst case
     if (rawlog_sd_free_bytes() < need) return "SD card is full";
     uint8_t hw, fw[3];
@@ -415,6 +443,8 @@ static void fault(const char *why)
     set_state(SCAN_FAULT, why);
 }
 
+static void open_scan(bool calibration);
+
 static void begin_scan(bool calibration)
 {
     memset(&sc, 0, sizeof(sc));
@@ -425,6 +455,11 @@ static void begin_scan(bool calibration)
     sc.rpm = calibration ? CAL_RPM : sc.cfg.rpm;
     sc.duration_s = calibration ? CAL_DURATION_S : sc.cfg.duration_s;
     set_state(SCAN_PRECHECK, "Checking...");
+    puck_wake();   // spins up a resting puck while the rest is checked
+    if (motor_hold() != ESP_OK) {
+        set_state(SCAN_FAULT, "Motor driver not answering");
+        return;
+    }
     bool stalled;
     const char *why = precheck(sc.rpm, sc.duration_s, &stalled);
     if (why) {
@@ -434,6 +469,19 @@ static void begin_scan(bool calibration)
         set_state(SCAN_FAULT, why);
         return;
     }
+    if (!puck_ready()) {
+        // Nothing is recorded until the puck is back at speed (scan task,
+        // SCAN_PRECHECK, then open_scan()).
+        sc.t_wait = esp_timer_get_time();
+        set_state(SCAN_PRECHECK, "Waiting for the lidar to spin up");
+        return;
+    }
+    open_scan(calibration);
+}
+
+// Second half of a start: the puck is sending data, everything else checked.
+static void open_scan(bool calibration)
+{
     if (mks_read_cumulative(&sc.start_counts, NULL, NULL) != ESP_OK) {
         set_state(SCAN_FAULT, "Motor driver not answering");
         return;
@@ -460,6 +508,7 @@ static void begin_scan(bool calibration)
 static void run_encoder_calibration(void)
 {
     set_state(SCAN_ENCODER_CAL, "Encoder calibration running (base disconnected!)");
+    motor_hold();
     mks_set_heartbeat_ms(0);
     uint8_t result = 0;
     esp_err_t err = mks_calibrate_encoder(120000, &result);
@@ -490,7 +539,10 @@ static void scan_task(void *arg)
                 if (!busy && !s_hold) begin_scan(cmd == CMD_START_CALIBRATION);
                 break;
             case CMD_STOP:
-                if (st == SCAN_SPINUP) {
+                if (st == SCAN_PRECHECK && sc.t_wait) {
+                    sc.t_wait = 0;
+                    set_state(SCAN_IDLE, "Start cancelled");
+                } else if (st == SCAN_SPINUP) {
                     // Motor not started yet: just close the file.
                     sc.user_stop = true;
                     rawlog_event(now, EV_USER_STOP, "stop pressed");
@@ -542,6 +594,26 @@ static void scan_task(void *arg)
         }
 
         switch (st) {
+        case SCAN_PRECHECK:
+            // Waiting for a resting puck (begin_scan). Check again, then record.
+            if (!sc.t_wait || tick % 10) break;
+            if (puck_ready()) {
+                bool stalled;
+                const char *why = precheck(sc.rpm, sc.duration_s, &stalled);
+                sc.t_wait = 0;
+                if (why) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    s_st.stalled = stalled;
+                    xSemaphoreGive(s_lock);
+                    set_state(SCAN_FAULT, why);
+                } else {
+                    open_scan(sc.calibration);
+                }
+            } else if (!puck_resting() || now - sc.t_wait > PUCK_WAKE_TIMEOUT_US) {
+                sc.t_wait = 0;
+                set_state(SCAN_FAULT, "The lidar did not spin up (no data from the VLP-16)");
+            }
+            break;
         case SCAN_SPINUP:
             poll_encoder(true);
             if (now - sc.t_start >= PRE_ROLL_US) {
@@ -630,11 +702,26 @@ static void scan_task(void *arg)
                     s_st.mks_ok = false;
                     xSemaphoreGive(s_lock);
                 }
+                // Between scans: motor off so the head turns freely (not
+                // after a stall, so it stays visible until released).
+                vlp_settings_t c;
+                settings_get(&c);
+                if (st == SCAN_IDLE && c.motor_free && !s_motor_free && !stalled && s_st.mks_ok && !s_hold) {
+                    if (mks_set_enable(false) == ESP_OK) {
+                        s_motor_free = true;
+                        ESP_LOGI(TAG, "motor off between scans (head turns freely)");
+                    }
+                } else if (s_motor_free && !c.motor_free) {
+                    motor_hold();
+                }
+                if (s_motor_free) stalled = false;   // hand-turning may raise it; cleared at the next start
                 const char *why = NULL;
                 if (s_hold) why = "Updating firmware";
                 else if (puck_busy()) why = "Changing the lidar return mode";
                 else if (!rawlog_sd_ok()) why = "No SD card";
-                else if (vlp_rx_packets_per_s() < MIN_LIDAR_PPS) why = "No data from the VLP-16";
+                // A resting puck sends nothing and is fine, unless it stopped answering too.
+                else if (puck_resting() && !puck_reachable()) why = "No contact with the VLP-16";
+                else if (!puck_resting() && vlp_rx_packets_per_s() < MIN_LIDAR_PPS) why = "No data from the VLP-16";
                 else if (!s_st.mks_ok) why = "Motor driver not answering";
                 else if (stalled) why = "Motor stalled";
                 else if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_REFUSE_MV) why = "Battery too low";

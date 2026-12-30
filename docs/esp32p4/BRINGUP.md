@@ -82,6 +82,34 @@ VeloView) still shows correctly. Not yet tried on the real puck: if it fails,
 the phone shows the HTTP code; try the same with curl from a PC on
 192.168.1.x.
 
+### Resting between scans
+
+Phone page → Settings → **Between scans** has two switches, both on by
+default:
+
+- **Rest the lidar**: after 60 s with no scan (menuconfig
+  `VLP_PUCK_REST_AFTER_S`) the head sends `rpm=0` to `/cgi/setting`. Per the
+  VLP-16 manual that stops the motor and turns the lasers off. It is never
+  saved in the puck (no `/cgi/save`), so a power cycle of the puck always
+  brings it back spinning. Any start (phone, button, calibration) sends the
+  puck's own rpm back (read from `/cgi/settings.json` before resting, default
+  600) and waits, up to 30 s, until `/cgi/status.json` shows the motor within
+  5 % and data flows; only then is the file opened. The return mode switch
+  wakes it first too. If the head restarts while the puck rests, it finds
+  rpm 0 at boot and wakes it. While resting, the head asks `/cgi/status.json`
+  every 10 s; no answer shows as "No contact with the VLP-16".
+- **Release the motor**: when idle, the head sends the MKS "enable off"
+  command (0xF3 00) so the head turns by hand and the motor stops humming.
+  Every start, and the encoder calibration, switch it back on and wait
+  0.3 s before reading the start position. A stall flag raised while it was
+  off is cleared at that point. Not after a stall fault: the motor stays on
+  until the stall is released.
+
+Not yet tried on the real puck or motor. Things to check: how long the puck
+takes to spin up, that `status.json` shows `motor.rpm` as expected, and that
+the MKS does not jump back to where it was when it is switched on again
+after the head was turned by hand (if it does, turn "Release the motor" off).
+
 ## 4. First scan
 
 Phone page → set RPM and duration → **Save** → **Start scan** (or press the

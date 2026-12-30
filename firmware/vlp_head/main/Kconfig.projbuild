@@ -89,6 +89,14 @@ menu "VLP_LIDAR"
                 Only for changing the puck's own settings (return mode) from the
                 phone page. Once data packets arrive, their sender's address is
                 used instead.
+        config VLP_PUCK_REST_AFTER_S
+            int "Rest the VLP-16 after this many idle seconds (phone setting on)"
+            range 10 3600
+            default 60
+            help
+                With "Rest the lidar" on (phone Settings -> Between scans),
+                the puck is set to rpm 0 (motor and lasers off) once no scan
+                has run for this long. A start wakes it again first.
         config VLP_AP_SSID
             string "WiFi hotspot name"
             default "VLP_LIDAR"

@@ -315,7 +315,14 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(j, "lidar_pps", vlp_rx_packets_per_s());
     // What the puck's packets say right now ("" = no data), and the phone's
     // last change of it (Settings -> Lidar return mode).
-    cJSON_AddStringToObject(j, "return_mode", vlp_rx_packets_per_s() ? puck_mode_name(vlp_rx_return_mode()) : "");
+    // While resting, the mode it had when it last sent data.
+    cJSON_AddStringToObject(j, "return_mode", vlp_rx_packets_per_s() || puck_resting() ? puck_mode_name(vlp_rx_return_mode()) : "");
+    // Resting between scans (Settings switches, on by default).
+    cJSON_AddBoolToObject(j, "puck_rest", c.puck_rest);
+    cJSON_AddBoolToObject(j, "puck_resting", puck_resting());
+    cJSON_AddBoolToObject(j, "puck_reachable", puck_reachable());
+    cJSON_AddBoolToObject(j, "motor_free", c.motor_free);
+    cJSON_AddBoolToObject(j, "motor_released", scan_motor_free());
     cJSON_AddBoolToObject(j, "return_mode_changing", puck_busy());
     cJSON_AddStringToObject(j, "return_mode_result", puck_result());
     cJSON_AddNumberToObject(j, "battery_mv", battery_mv());
@@ -370,6 +377,8 @@ static esp_err_t h_settings(httpd_req_t *r)
     cJSON *v;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "rpm"))) c.rpm = (float)v->valuedouble;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "duration_s"))) c.duration_s = (uint32_t)v->valuedouble;
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "puck_rest"))) c.puck_rest = cJSON_IsTrue(v);
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "motor_free"))) c.motor_free = cJSON_IsTrue(v);
     bool wifi_changed = cJSON_GetObjectItem(j, "wifi_ssid") != NULL;
     char old_ssid[sizeof(c.wifi_ssid)];
     memcpy(old_ssid, c.wifi_ssid, sizeof(old_ssid));

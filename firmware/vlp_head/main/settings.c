@@ -34,6 +34,8 @@ static void defaults(vlp_settings_t *d)
     d->duration_s = 30;
     d->direction = 0;
     d->acc = 2;
+    d->puck_rest = 1;
+    d->motor_free = 1;
     strncpy(d->ap_pass, CONFIG_VLP_AP_DEFAULT_PASS, sizeof(d->ap_pass) - 1);
 }
 
@@ -74,6 +76,8 @@ esp_err_t settings_init(void)
         get_str(h, "sta_mask", s.sta_mask, sizeof(s.sta_mask));
         get_str(h, "ap_pass", s.ap_pass, sizeof(s.ap_pass));
         get_str(h, "cal_at", s.cal_at, sizeof(s.cal_at));
+        if (nvs_get_u8(h, "puck_rest", &u8) == ESP_OK) s.puck_rest = u8 ? 1 : 0;
+        if (nvs_get_u8(h, "motor_free", &u8) == ESP_OK) s.motor_free = u8 ? 1 : 0;
         nvs_close(h);
     }
     ESP_LOGI(TAG, "project=%s rpm=%.3f duration=%us scans since calibration=%u", s.project, s.rpm,
@@ -115,6 +119,8 @@ esp_err_t settings_set(const vlp_settings_t *in)
         nvs_set_str(h, "sta_mask", s.sta_mask);
         nvs_set_str(h, "ap_pass", s.ap_pass);
         nvs_set_str(h, "cal_at", s.cal_at);
+        nvs_set_u8(h, "puck_rest", s.puck_rest);
+        nvs_set_u8(h, "motor_free", s.motor_free);
         err = nvs_commit(h);
         nvs_close(h);
     }
