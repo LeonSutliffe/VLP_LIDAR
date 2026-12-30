@@ -28,8 +28,9 @@ class _Loader(QObject):
     done = Signal(int, object, object, object, object)   # request id, xyz, intensity, azimuth, info
     failed = Signal(int, str)
 
-    def run(self, req: int, pcap: str, app_mount: dict):
+    def run(self, req: int, pcap: str, app_mount: dict, level: bool = False):
         try:
+            from .. import level as levelmod
             from .. import mount as mountmod
             from .. import pipeline
             scan = pipeline.load(pcap)
@@ -37,13 +38,18 @@ class _Loader(QObject):
             step = max(1, int(np.ceil(scan.n_packets * 300 / 600_000)))
             res = pipeline.process(scan, m, packet_step=step, bottom_cut=None)
             info = dict(res.stats, mount_source=source, header=scan.header, footer=scan.footer)
+            if level and not scan.header.get("calibration"):
+                lv = levelmod.find_floor(res.xyz)
+                if lv["found"]:
+                    res.xyz = levelmod.apply(res.xyz, levelmod.rotation_to_up(lv["normal"]))
+                info["level"] = lv
             self.done.emit(req, res.xyz.astype(np.float32), res.intensity, res.azimuth_deg, info)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(req, f"{type(e).__name__}: {e}")
 
 
 class PreviewPane(QWidget):
-    _request = Signal(int, str, object)
+    _request = Signal(int, str, object, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -117,10 +123,10 @@ class PreviewPane(QWidget):
         self._thread.quit()
         self._thread.wait(3000)
 
-    def show_scan(self, pcap: str, app_mount: dict):
+    def show_scan(self, pcap: str, app_mount: dict, level: bool = False):
         self._req += 1
         self.title.setText(f"Preview: loading {pcap} ...")
-        self._request.emit(self._req, pcap, app_mount)
+        self._request.emit(self._req, pcap, app_mount, bool(level))
 
     def _on_failed(self, req, err):
         if req == self._req:
@@ -148,6 +154,9 @@ class PreviewPane(QWidget):
             + (f" ({'; '.join(map(str, foot.get('reasons', [])))})" if foot.get("reasons") else ""),
             f"Firmware: {h.get('firmware', '?')}",
         ]
+        if "level" in info:
+            from ..convert import level_summary
+            lines.insert(5, "Auto-level: " + level_summary(info["level"]))
         self.info.setPlainText("\n".join(lines))
         self._recolour()
 

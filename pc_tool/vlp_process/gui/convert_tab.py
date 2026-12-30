@@ -274,6 +274,12 @@ class ConvertTab(QWidget):
             cb.toggled.connect(self._save_formats)
             self.fmt_boxes[f] = cb
             orow.addWidget(cb)
+        self.level_box = QCheckBox("Level to floor")
+        self.level_box.setToolTip("Find the floor under the scanner and turn the cloud so it is flat, "
+                                  "for a tripod that wasn't quite level (up to 8°). Heading and origin stay.")
+        self.level_box.setChecked(bool(settings.get("level")))
+        self.level_box.toggled.connect(self._level_toggled)
+        orow.addWidget(self.level_box)
         orow.addWidget(QLabel("  to"))
         self.out_dir = QLineEdit(settings.get("out_dir"))
         self.out_dir.setPlaceholderText("pick an output folder")
@@ -300,6 +306,10 @@ class ConvertTab(QWidget):
         sb.setValue(float(val))
         sb.valueChanged.connect(lambda v: self.settings.set(key, float(v)))
         return sb
+
+    def _level_toggled(self, on):
+        self.settings.set("level", 1 if on else 0)
+        self._row_selected()
 
     def _save_formats(self):
         self.settings.set("formats", ",".join(f for f, cb in self.fmt_boxes.items() if cb.isChecked()))
@@ -388,7 +398,7 @@ class ConvertTab(QWidget):
             self.preview_pcap(self.items[r]["pcap"])
 
     def preview_pcap(self, pcap):
-        self.preview.show_scan(pcap, self.settings.app_mount())
+        self.preview.show_scan(pcap, self.settings.app_mount(), self.level_box.isChecked())
 
     def _menu(self, pos):
         r = self.table.rowAt(pos.y())
@@ -521,7 +531,8 @@ class ConvertTab(QWidget):
         bar.setFormat("starting")
         bar.setTextVisible(True)
         self.table.setCellWidget(r, C_STATUS, bar)
-        job = {"pcap": it["pcap"], "targets": targets, "mount": self.settings.app_mount()}
+        job = {"pcap": it["pcap"], "targets": targets, "mount": self.settings.app_mount(),
+               "level": self.level_box.isChecked()}
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.SeparateChannels)
         env = QProcessEnvironment.systemEnvironment()
@@ -571,8 +582,11 @@ class ConvertTab(QWidget):
                     self._set(r, C_STATUS, "calibration failed: " + c.get("error", "?"), "#c0392b")
             else:
                 st = rep["stats"]
+                lv = rep.get("level")
                 self._set(r, C_STATUS, f"done: {st['points']:,} points, {st['turns']} turns, {rep['seconds']} s"
-                          + ("  (no footer)" if rep.get("warning") else ""), "#2a8a3a")
+                          + (", " + convert.level_summary(lv) if lv is not None else "")
+                          + ("  (no footer)" if rep.get("warning") else ""),
+                          "#2a8a3a" if lv is None or lv.get("found") else "#b07000")
                 self._set(r, C_TURNS, st["turns"])
                 self._set(r, C_OUT, "  ".join(os.path.basename(p) for p in rep["outputs"].values()))
         elif msg.get("type") == "error":

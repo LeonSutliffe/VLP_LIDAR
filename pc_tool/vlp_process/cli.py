@@ -20,6 +20,8 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--out", help="output folder (default: next to each scan, named after its folder)")
     ap.add_argument("--mount", help="JSON file with mount_x/y/z (m) and mount_roll/pitch/yaw_deg, used "
                                      "when a scan carries no calibration")
+    ap.add_argument("--no-level", action="store_true", help="don't find the floor and level the cloud "
+                                                            "(default: level it when a floor is found)")
     ap.add_argument("--overwrite", action="store_true", help="overwrite outputs (default: add _2, _3 ...)")
     ap.add_argument("--version", action="version", version=__version__)
     a = ap.parse_args(argv)
@@ -46,7 +48,7 @@ def main(argv=None) -> int:
             p = f"{base}.{f}"
             targets[f] = p if a.overwrite else convert.next_free(p)
         try:
-            rep = convert.convert(pcap, targets, app_mount)
+            rep = convert.convert(pcap, targets, app_mount, level=not a.no_level)
         except Exception as e:  # noqa: BLE001
             print(f"FAILED {pcap}: {e}", file=sys.stderr)
             rc = 1
@@ -58,6 +60,7 @@ def main(argv=None) -> int:
                 print(f"wrote {p}")
             st = rep["stats"]
             print(f"{st['points']} points, {st['turns']} turns, mount from {rep['mount_source']}, {rep['seconds']} s")
+            print(convert.level_summary(rep.get("level")))
         if "warning" in rep:
             print("note: " + rep["warning"], file=sys.stderr)
     return rc
