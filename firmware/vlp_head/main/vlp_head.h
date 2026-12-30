@@ -121,6 +121,8 @@ esp_err_t rawlog_sd_format(void);
 const char *rawlog_sd_state(void);          // ok | not_fat32 | none | formatting
 const char *rawlog_sd_format_result(void);  // last format's message, "" if none
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
+// Highest scan number in any <project>/<NNNN_...> folder on the card, 0 if none.
+uint32_t rawlog_highest_scan_number(void);
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
 bool rawlog_active(void);
 // Queue one UDP payload for the file. t_us = esp_timer time.

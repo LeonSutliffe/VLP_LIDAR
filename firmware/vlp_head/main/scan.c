@@ -49,6 +49,7 @@ static char s_drv_msg[160];
 static struct {
     vlp_settings_t cfg;
     bool calibration;
+    uint32_t number;          // this scan's number (name prefix + header)
     float rpm;
     uint32_t duration_s;
     int64_t t_start, t_motion, t_stop_req, t_stopped;
@@ -192,21 +193,32 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
     return NULL;
 }
 
-static void make_scan_name(const vlp_settings_t *c, bool calibration, char *out, size_t n)
+// Every scan's name starts with its number, so scans sort in order even
+// when the head has no clock: 0007_20261230_001234, 0007_kitchen,
+// 0007_calibration_20261230_001234, or just 0007 with no clock and no name.
+static void make_scan_name(const vlp_settings_t *c, bool calibration, uint32_t number, char *out, size_t n)
 {
     int64_t now = clock_epoch_s();
-    char stamp[24];
+    char stamp[24] = "";
     if (now) {
         time_t t = (time_t)now;
         struct tm tm;
         gmtime_r(&t, &tm);
-        strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm);
-    } else {
-        snprintf(stamp, sizeof(stamp), "scan_%04u", (unsigned)c->scan_counter + 1);
+        strftime(stamp, sizeof(stamp), "_%Y%m%d_%H%M%S", &tm);
     }
-    if (calibration) snprintf(out, n, "calibration_%s", stamp);
-    else if (c->scan_name[0]) snprintf(out, n, "%s", c->scan_name);
-    else snprintf(out, n, "%s", stamp);
+    if (calibration) snprintf(out, n, "%04u_calibration%s", (unsigned)number, stamp);
+    else if (c->scan_name[0]) snprintf(out, n, "%04u_%.40s", (unsigned)number, c->scan_name);
+    else snprintf(out, n, "%04u%s", (unsigned)number, stamp);
+}
+
+// The next number: one past both the saved counter and the highest number
+// already on the card, so it keeps going up after a settings wipe too.
+static uint32_t next_scan_number(const vlp_settings_t *c)
+{
+    uint32_t last = c->scan_counter;
+    uint32_t on_card = rawlog_highest_scan_number();
+    if (on_card > last) last = on_card;
+    return last + 1;
 }
 
 static char *header_json(const char *name)
@@ -217,6 +229,7 @@ static char *header_json(const char *name)
     cJSON_AddStringToObject(j, "firmware", VLP_FW_VERSION);
     cJSON_AddStringToObject(j, "project", sc.cfg.project);
     cJSON_AddStringToObject(j, "scan_name", name);
+    cJSON_AddNumberToObject(j, "scan_number", sc.number);
     cJSON_AddBoolToObject(j, "calibration", sc.calibration);
     cJSON_AddNumberToObject(j, "rpm", sc.rpm);
     cJSON_AddNumberToObject(j, "duration_s", sc.duration_s);
@@ -321,6 +334,7 @@ static char *footer_json(const char **result_out)
         add_reason(reasons, "SD write error");
     }
     if (sc.user_stop) add_reason(reasons, "stopped by user");
+    cJSON_AddNumberToObject(j, "scan_number", sc.number);
     cJSON_AddStringToObject(j, "result", result);
     cJSON_AddItemToObject(j, "reasons", reasons);
     cJSON_AddBoolToObject(j, "calibration", sc.calibration);
@@ -380,7 +394,7 @@ static void finish_scan(void)
 
     vlp_settings_t c;
     settings_get(&c);
-    c.scan_counter++;
+    // scan_counter was already saved when the scan started (begin_scan).
     // The count resets when the PC app writes a new calibration file (see
     // load_calibration_file), not when the calibration scan is taken.
     if (!sc.calibration) {
@@ -439,8 +453,9 @@ static void begin_scan(bool calibration)
         return;
     }
     sc.min_counts = sc.max_counts = sc.last_counts = sc.start_counts;
-    char name[48];
-    make_scan_name(&sc.cfg, calibration, name, sizeof(name));
+    sc.number = next_scan_number(&sc.cfg);
+    char name[64];
+    make_scan_name(&sc.cfg, calibration, sc.number, name, sizeof(name));
     char *hdr = header_json(name);
     esp_err_t err = rawlog_start(sc.cfg.project, name, hdr, sc.dir, sizeof(sc.dir));
     free(hdr);
@@ -448,6 +463,13 @@ static void begin_scan(bool calibration)
         set_state(SCAN_FAULT, "Could not create the scan file");
         return;
     }
+    // Save the number now, not at the end, so a power cut mid-scan can't
+    // hand the same number to the next scan.
+    vlp_settings_t c;
+    settings_get(&c);
+    c.scan_counter = sc.number;
+    settings_set(&c);
+    sc.cfg.scan_counter = sc.number;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.calibration_scan = calibration;
     s_st.progress = 0;
