@@ -255,7 +255,7 @@ static esp_err_t ok(httpd_req_t *r, esp_err_t err, const char *msg)
     return send_json(r, j);
 }
 
-static const char *STATE_NAMES[] = {"idle", "checking", "starting", "scanning", "stopping", "done", "fault", "encoder_calibration"};
+static const char *STATE_NAMES[] = {"idle", "checking", "starting", "scanning", "stopping", "done", "fault", "encoder_calibration", "countdown"};
 
 static esp_err_t h_index(httpd_req_t *r)
 {
@@ -308,6 +308,7 @@ static esp_err_t h_status(httpd_req_t *r)
     scan_last_calibration(cal_dir, sizeof(cal_dir), NULL);
     cJSON_AddStringToObject(j, "last_calibration_dir", cal_dir);
     cJSON_AddNumberToObject(j, "progress", st.progress);
+    cJSON_AddNumberToObject(j, "countdown_s", (st.countdown_ms + 999) / 1000);
     cJSON_AddNumberToObject(j, "head_deg", st.head_deg);
     cJSON_AddBoolToObject(j, "stalled", st.stalled);
     cJSON_AddBoolToObject(j, "calibration_stale", scan_calibration_stale());
