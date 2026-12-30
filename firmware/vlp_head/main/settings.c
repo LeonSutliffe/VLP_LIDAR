@@ -62,6 +62,7 @@ esp_err_t settings_init(void)
         int64_t i64;
         get_str(h, "project", s.project, sizeof(s.project));
         get_str(h, "scan_name", s.scan_name, sizeof(s.scan_name));
+        get_str(h, "scan_note", s.note, sizeof(s.note));
         if (nvs_get_u32(h, "rpm_milli", &u32) == ESP_OK) s.rpm = u32 / 1000.0f;
         if (nvs_get_u32(h, "duration", &u32) == ESP_OK) s.duration_s = u32;
         if (nvs_get_u8(h, "direction", &u8) == ESP_OK) s.direction = u8;
@@ -105,6 +106,7 @@ esp_err_t settings_set(const vlp_settings_t *in)
     if (err == ESP_OK) {
         nvs_set_str(h, "project", s.project);
         nvs_set_str(h, "scan_name", s.scan_name);
+        nvs_set_str(h, "scan_note", s.note);
         nvs_set_u32(h, "rpm_milli", (uint32_t)(s.rpm * 1000.0f + 0.5f));
         nvs_set_u32(h, "duration", s.duration_s);
         nvs_set_u8(h, "direction", s.direction);

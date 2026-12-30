@@ -11,7 +11,7 @@ import numpy as np
 
 from . import __version__, calib, pipeline, records
 from . import mount as mountmod
-from .pcapio import read_udp_records
+from .pcapio import read_udp_records, scan_parts
 
 FORMATS = ("pcd", "e57", "laz")
 REPORT_FILE = "process_report.json"
@@ -24,6 +24,10 @@ def find_scans(path: str, max_depth: int = 6) -> list[str]:
     """scan.pcap paths under path (a .pcap file, a scan folder, or any parent)."""
     path = os.path.abspath(path)
     if os.path.isfile(path):
+        # A later part (scan_002.pcap ...) stands for its whole scan.
+        first = os.path.join(os.path.dirname(path), "scan.pcap")
+        if os.path.isfile(first) and path in scan_parts(first)[1:]:
+            return [first]
         return [path] if path.lower().endswith(".pcap") else []
     direct = os.path.join(path, "scan.pcap")
     if os.path.isfile(direct):
@@ -69,6 +73,13 @@ def read_summary(pcap: str) -> dict | None:
 def _safe(text: str) -> str:
     text = re.sub(r"[^A-Za-z0-9._-]+", "_", str(text)).strip("._")
     return text or "scan"
+
+
+def scan_note(pcap: str, header: dict | None = None) -> str:
+    """The note typed on the phone for this scan ("" if none): header, else scan.json."""
+    header = header if header is not None else read_header(pcap)
+    note = header.get("note") or (read_summary(pcap) or {}).get("note") or ""
+    return " ".join(str(note).split())   # one line for tables and the file list
 
 
 def scan_names(pcap: str, header: dict | None = None) -> tuple[str, str]:
@@ -175,7 +186,7 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
         result = calib.solve(scan, start, progress=lambda f, t="": say(0.05 + 0.9 * f, t))
         report.update({"kind": "calibration", "calibration": result})
         if result["success"]:
-            solved = dict(start, mount_roll_deg=result["mount_roll_deg"], mount_pitch_deg=result["mount_pitch_deg"])
+            solved = dict(start, **{k: result[k] for k in ("mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg")})
             rec = mountmod.calibration_record(solved, os.path.basename(scan_dir) or pcap, extra={
                 "plane_rms_before_mm": result["plane_rms_before_mm"],
                 "plane_rms_after_mm": result["plane_rms_after_mm"]})

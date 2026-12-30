@@ -122,3 +122,32 @@ PCD and compare with an old Pi scan of the same room.
 
 Phone page → **Calibrate** runs one turn at 2 RPM (30 s), saved as
 `calibration_<date>`. Process it on the PC to work out the mount offsets.
+
+## 6. To test: puck orientation (azimuth 0 straight up)
+
+**Assumed, not checked yet** (Leon, 2026-12-30): the puck lies on its side
+with its cable coming out the bottom, so its azimuth 0° (the front) points
+straight up and azimuth 180° straight down. The PC app and the phone
+solver now default to **roll 90°, pitch 270°, yaw 0°** for that (was pitch
+135°, the old Pi mount). Straight down at azimuth 180° is also where the
+bottom cut will be centred once its width is measured (still off).
+
+How to tell whether it's right:
+
+1. **Before the first phone calibration**, take `vlp_calibration.json` off
+   the SD card (or start with a fresh card), so the phone starts from the
+   defaults and tries all eight 45° pitch choices.
+2. Run **Calibrate** in a room with flat walls, floor and ceiling.
+3. On the result card:
+   - **No warning about pitch**, pitch near 270° and a small flat-surface
+     spread (a few mm): the assumption holds. Accept.
+   - **"the puck looks turned to about pitch N°"**: another 45° choice fitted
+     better, so 0° isn't straight up. N = 90 means the front points down,
+     0 or 180 means sideways. Note N; the solved values are still usable if
+     the spread is small.
+4. Cross-check on the PC: process an ordinary scan with no calibration in
+   it and pitch 270° in the app's drop-down. The floor should be at the
+   bottom and the ceiling at the top; upside down means pitch 90°.
+
+The PC app remembers its pitch drop-down: if it still shows 135° from
+earlier, set it to 270°.

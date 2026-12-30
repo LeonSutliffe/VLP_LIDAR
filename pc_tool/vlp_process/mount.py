@@ -14,13 +14,17 @@ import json
 import os
 
 CALIBRATION_FILE = "vlp_calibration.json"
-SOLVER_VERSION = "vlp_process-calib-1"
+SOLVER_VERSION = "vlp_process-calib-2"
 
 KEYS = ("mount_x", "mount_y", "mount_z", "mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg")
 
-# The old Pi system's values: puck on its side, sweeping a full sphere.
+# Puck on its side (spin axis level), its azimuth 0 (the front, opposite
+# the cable) pointing straight up and the cable coming out the bottom.
+# Leon's assumption for the new head, 2026-12-30; still to check on the real
+# scanner (docs/esp32p4/BRINGUP.md). Straight down is then azimuth 180.
+# The old Pi system used pitch 135.
 DEFAULT_MOUNT = {"mount_x": 0.0, "mount_y": 0.0, "mount_z": 0.0,
-                 "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "mount_yaw_deg": 0.0}
+                 "mount_roll_deg": 90.0, "mount_pitch_deg": 270.0, "mount_yaw_deg": 0.0}
 
 # Rough pitch choices until the real mount is designed (Leon, 2026-12-06).
 PITCH_CHOICES_DEG = (0, 45, 90, 135, 180, 225, 270, 315)

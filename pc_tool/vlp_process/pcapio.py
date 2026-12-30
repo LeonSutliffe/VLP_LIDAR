@@ -7,6 +7,8 @@ link type, IPv4 + UDP. The reader stops quietly at a truncated last record
 
 from __future__ import annotations
 
+import os
+import re
 import struct
 from dataclasses import dataclass
 from typing import BinaryIO, Iterator
@@ -27,6 +29,24 @@ class UdpRecord:
     dst_port: int
     payload: bytes
     offset: int = -1   # where the payload starts in the file
+
+
+_PART_RE = re.compile(r"^scan_(\d{3,})\.pcap$", re.IGNORECASE)
+
+
+def scan_parts(path: str) -> list[str]:
+    """Every file of one scan, in order. Past ~4 GB (the FAT32 file limit) the
+    scanner continues a scan in scan_002.pcap, scan_003.pcap, ... next to
+    scan.pcap; each part is a complete pcap. Any other .pcap is one file."""
+    if os.path.basename(path).lower() != "scan.pcap":
+        return [path]
+    d = os.path.dirname(path) or "."
+    parts = []
+    for name in os.listdir(d):
+        m = _PART_RE.match(name)
+        if m and int(m.group(1)) >= 2:
+            parts.append((int(m.group(1)), os.path.join(d, name)))
+    return [path] + [p for _, p in sorted(parts)]
 
 
 def read_udp_records(f: BinaryIO) -> Iterator[UdpRecord]:

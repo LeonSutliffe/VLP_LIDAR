@@ -10,7 +10,7 @@ import numpy as np
 
 from . import clockfit, filters, records, vlp16
 from .mount import DEFAULT_MOUNT
-from .pcapio import read_udp_records
+from .pcapio import read_udp_records, scan_parts
 from .transform import sensor_to_world
 
 VLP_DATA_PORT = 2368
@@ -30,10 +30,12 @@ class RawScan:
     """A scan on disk. load() reads only the small things (header, encoder,
     each packet's two times and where it sits in the file); the 1206-byte
     packets themselves are read from the file when they are decoded."""
-    path: str = ""
+    path: str = ""                      # scan.pcap (first part)
+    parts: list = field(default_factory=list)   # every file of the scan, in order
     header: dict = field(default_factory=dict)
     footer: dict | None = None
     vlp_offset: np.ndarray = None       # (N,) int64, file offset of each VLP packet
+    vlp_part: np.ndarray = None         # (N,) int16, which of parts it is in
     vlp_ts: np.ndarray = None           # (N,) uint32, the packet's own VLP timestamp
     vlp_mode: np.ndarray = None         # (N,) uint8, return mode byte
     arrival_us: np.ndarray = None       # (N,) pcap time
@@ -51,11 +53,17 @@ class RawScan:
         if idx.size == 0:
             return np.zeros((0, vlp16.PACKET_LEN), dtype=np.uint8)
         offs = self.vlp_offset[idx]
-        mm = np.memmap(self.path, dtype=np.uint8, mode="r")
-        try:
-            return np.asarray(mm[offs[:, None] + np.arange(vlp16.PACKET_LEN)[None, :]])
-        finally:
-            del mm
+        parts = self.vlp_part[idx] if self.vlp_part is not None else np.zeros(idx.size, dtype=np.int16)
+        out = np.empty((idx.size, vlp16.PACKET_LEN), dtype=np.uint8)
+        cols = np.arange(vlp16.PACKET_LEN)[None, :]
+        for k in np.unique(parts):
+            sel = parts == k
+            mm = np.memmap((self.parts or [self.path])[int(k)], dtype=np.uint8, mode="r")
+            try:
+                out[sel] = mm[offs[sel][:, None] + cols]
+            finally:
+                del mm
+        return out
 
     @property
     def packets(self) -> np.ndarray:
@@ -65,31 +73,36 @@ class RawScan:
 
 
 def load(path: str) -> RawScan:
-    scan = RawScan(path=path)
-    off, ts, mode, arr, et, ec = [], [], [], [], [], []
-    with open(path, "rb") as f:
-        for rec in read_udp_records(f):
-            if rec.dst_port == VLP_DATA_PORT and len(rec.payload) == vlp16.PACKET_LEN:
-                off.append(rec.offset)
-                p = rec.payload
-                ts.append(p[1200] | p[1201] << 8 | p[1202] << 16 | p[1203] << 24)
-                mode.append(p[1204])
-                arr.append(rec.t_us)
-            elif rec.dst_port == records.HEAD_PORT:
-                parsed = records.parse(rec.payload)
-                if parsed is None:
-                    continue
-                rtype, body = parsed
-                if rtype == records.ENCODER:
-                    et.append(rec.t_us)
-                    ec.append(body[0])
-                elif rtype == records.HEADER:
-                    scan.header = body
-                elif rtype == records.FOOTER:
-                    scan.footer = body
-                elif rtype == records.EVENT:
-                    scan.events.append((rec.t_us, *body))
+    """path: scan.pcap (its scan_002.pcap ... parts are read after it, as one
+    scan) or any single .pcap."""
+    scan = RawScan(path=path, parts=scan_parts(path))
+    off, part, ts, mode, arr, et, ec = [], [], [], [], [], [], []
+    for k, fpath in enumerate(scan.parts):
+        with open(fpath, "rb") as f:
+            for rec in read_udp_records(f):
+                if rec.dst_port == VLP_DATA_PORT and len(rec.payload) == vlp16.PACKET_LEN:
+                    off.append(rec.offset)
+                    part.append(k)
+                    p = rec.payload
+                    ts.append(p[1200] | p[1201] << 8 | p[1202] << 16 | p[1203] << 24)
+                    mode.append(p[1204])
+                    arr.append(rec.t_us)
+                elif rec.dst_port == records.HEAD_PORT:
+                    parsed = records.parse(rec.payload)
+                    if parsed is None:
+                        continue
+                    rtype, body = parsed
+                    if rtype == records.ENCODER:
+                        et.append(rec.t_us)
+                        ec.append(body[0])
+                    elif rtype == records.HEADER:
+                        scan.header = body
+                    elif rtype == records.FOOTER:
+                        scan.footer = body
+                    elif rtype == records.EVENT:
+                        scan.events.append((rec.t_us, *body))
     scan.vlp_offset = np.array(off, dtype=np.int64)
+    scan.vlp_part = np.array(part, dtype=np.int16)
     scan.vlp_ts = np.array(ts, dtype=np.uint32)
     scan.vlp_mode = np.array(mode, dtype=np.uint8)
     scan.arrival_us = np.array(arr, dtype=np.float64)
