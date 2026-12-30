@@ -69,7 +69,7 @@ static esp_err_t s_sd_err = ESP_ERR_INVALID_STATE;   // last mount result
 static volatile bool s_formatting;
 static volatile bool s_probing;   // sd_watch is mounting or checking the card
 static volatile bool s_deleting;  // the phone is listing or deleting scans
-static char s_format_msg[96];
+static char s_format_msg[160];
 static portMUX_TYPE s_fmt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool rawlog_sd_ok(void) { return s_sd_ok; }
@@ -169,6 +169,7 @@ static esp_err_t mount_sd(void)
 // doesn't lose it. Runs in its own task: a big card takes several seconds
 // and the web server must keep answering status polls meanwhile.
 #define CAL_KEEP_PATH MOUNT "/vlp_calibration.json"
+#define SET_KEEP_PATH MOUNT "/" RAWLOG_SETTINGS_FILE   // settings backup (backup.c)
 #define CAL_KEEP_MAX 16384
 
 static char *read_small_file(const char *path, size_t *len)
@@ -185,6 +186,16 @@ static char *read_small_file(const char *path, size_t *len)
     }
     *len = n;
     return buf;
+}
+
+static bool put_file(const char *path, const char *data, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool done = fwrite(data, 1, len, f) == len;
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) done = false;
+    fclose(f);
+    return done;
 }
 
 // Card not mounted: bring it up, letting the mount format it if it holds no
@@ -211,7 +222,10 @@ static void format_task(void *arg)
     s_sd_ok = false;   // nothing else touches the card from here on
     size_t cal_len = 0;
     char *cal = was_ok ? read_small_file(CAL_KEEP_PATH, &cal_len) : NULL;
-    ESP_LOGW(TAG, "formatting SD card as FAT32%s", cal ? " (keeping the calibration file)" : "");
+    size_t set_len = 0;
+    char *set = was_ok ? read_small_file(SET_KEEP_PATH, &set_len) : NULL;
+    ESP_LOGW(TAG, "formatting SD card as FAT32%s%s", cal ? " (keeping the calibration file)" : "",
+             set ? " (keeping the settings backup)" : "");
     int64_t t0 = esp_timer_get_time();
 
     esp_err_t err = ESP_OK;
@@ -235,22 +249,16 @@ static void format_task(void *arg)
         mounted = esp_vfs_fat_info(MOUNT, &total, &free_b) == ESP_OK;
         if (!mounted) err = ESP_FAIL;
     }
-    bool cal_kept = false;
-    if (mounted && cal) {
-        FILE *f = fopen(CAL_KEEP_PATH, "wb");
-        if (f) {
-            cal_kept = fwrite(cal, 1, cal_len, f) == cal_len;
-            fflush(f);
-            fsync(fileno(f));
-            fclose(f);
-        }
-    }
+    bool cal_kept = mounted && cal && put_file(CAL_KEEP_PATH, cal, cal_len);
+    bool set_kept = mounted && set && put_file(SET_KEEP_PATH, set, set_len);
     free(cal);
+    free(set);
 
     s_sd_err = err;
     if (mounted) {
-        snprintf(s_format_msg, sizeof(s_format_msg), "SD card formatted as FAT32 (%.1f GB)%s",
-                 total / 1e9, cal && !cal_kept ? ". The calibration file could not be put back" : "");
+        snprintf(s_format_msg, sizeof(s_format_msg), "SD card formatted as FAT32 (%.1f GB)%s%s",
+                 total / 1e9, cal && !cal_kept ? ". The calibration file could not be put back" : "",
+                 set && !set_kept ? ". The settings backup could not be put back" : "");
     } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_RESPONSE) {
         snprintf(s_format_msg, sizeof(s_format_msg), "No SD card answering; check it is pushed in");
     } else {
@@ -798,4 +806,56 @@ esp_err_t rawlog_init(void)
     xTaskCreatePinnedToCore(writer_task, "rawlog", 6144, NULL, 10, NULL, 0);
     xTaskCreatePinnedToCore(sd_watch_task, "sdwatch", 4096, NULL, 3, NULL, 0);
     return s_sd_ok ? ESP_OK : ESP_FAIL;
+}
+
+// ---------- Small files in the card's top folder (settings backup) ----------
+// Same rule as the scan list: only while the card is idle.
+static bool small_name_ok(const char *name)
+{
+    if (!name || !name[0] || strlen(name) > 40) return false;
+    for (const char *c = name; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '.')) return false;
+    return name[0] != '.';
+}
+
+esp_err_t rawlog_read_small(const char *name, char **out, size_t *len)
+{
+    *out = NULL;
+    if (!small_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    if (!s_sd_ok) return ESP_ERR_NOT_FOUND;
+    if (!take_card()) return ESP_ERR_INVALID_STATE;
+    char path[64];
+    snprintf(path, sizeof(path), MOUNT "/%s", name);
+    struct stat st;
+    esp_err_t err = ESP_OK;
+    if (stat(path, &st) != 0) {
+        // A swap cut short after the old file went: the new one is complete.
+        strlcat(path, ".new", sizeof(path));
+        if (stat(path, &st) != 0) err = ESP_ERR_NOT_FOUND;
+    }
+    if (err == ESP_OK && (st.st_size <= 0 || st.st_size >= CAL_KEEP_MAX)) err = ESP_ERR_INVALID_SIZE;
+    if (err == ESP_OK && !(*out = read_small_file(path, len))) err = ESP_FAIL;
+    s_deleting = false;
+    return err;
+}
+
+esp_err_t rawlog_write_small(const char *name, const char *data, size_t len)
+{
+    if (!small_name_ok(name) || len == 0 || len >= CAL_KEEP_MAX) return ESP_ERR_INVALID_ARG;
+    if (!s_sd_ok) return ESP_ERR_NOT_FOUND;
+    if (!take_card()) return ESP_ERR_INVALID_STATE;
+    // Written beside the old one and swapped in, so a pulled card or power
+    // cut mid-write leaves the previous backup rather than half a file.
+    char path[64], tmp[72];
+    snprintf(path, sizeof(path), MOUNT "/%s", name);
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    esp_err_t err = put_file(tmp, data, len) ? ESP_OK : ESP_FAIL;
+    if (err == ESP_OK) {
+        unlink(path);   // FAT can't rename over an existing file
+        if (rename(tmp, path) != 0) err = ESP_FAIL;
+    } else {
+        unlink(tmp);
+    }
+    s_deleting = false;
+    return err;
 }

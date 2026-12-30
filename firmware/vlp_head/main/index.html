@@ -85,6 +85,13 @@
     <div id="toast"></div>
   </div>
 
+  <div class="card" id="bkoffer" style="display:none">
+    <div style="font-weight:600">Settings backup found</div>
+    <div style="color:var(--dim);font-size:14px;margin-top:4px">This scanner has no saved settings yet, and the SD card
+      holds a backup<span id="bkofferinfo"></span>.</div>
+    <button onclick="showRestore(true)">Restore settings...</button>
+  </div>
+
   <div class="card" id="calcard">
     <div style="font-weight:600">Mount calibration</div>
     <div id="calmsg" style="color:var(--dim);font-size:14px;margin-top:4px"></div>
@@ -150,10 +157,17 @@
       <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
       <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveHotspot()">Save hotspot password</button>
-      <details id="sdfmt" style="margin-top:12px" ontoggle="if (this.open) loadScans()">
+      <details id="sdfmt" style="margin-top:12px" ontoggle="if (this.open) { loadScans(); loadBackup(); }">
         <summary>SD card</summary>
         <div id="sdinfo" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
         <div id="scanlist" style="margin-top:8px"></div>
+        <div style="font-weight:600;margin-top:12px">Settings backup</div>
+        <div id="bkinfo" style="color:var(--dim);font-size:13px;margin-top:4px"></div>
+        <div class="row">
+          <button class="alt" id="bksave" onclick="backupSave()">Back up settings</button>
+          <button class="alt" id="bkrest" onclick="showRestore(true)">Restore settings...</button>
+        </div>
+        <div id="bkmsg" style="font-size:13px;margin-top:6px"></div>
         <button class="stop" id="sdbtn" onclick="showFmt(true)">Format SD card...</button>
         <div id="sdmsg" style="font-size:13px;margin-top:6px"></div>
       </details>
@@ -212,13 +226,25 @@
   </div>
 </div>
 
+<div class="modal" id="bkmodal">
+  <div class="card">
+    <div style="font-size:18px;font-weight:600" class="warn">Restore settings</div>
+    <p>Replace this scanner's settings with the backup on the SD card<span id="bkwhat"></span>?</p>
+    <p style="color:var(--dim);font-size:13px">Brings back the project, scan settings, home WiFi and hotspot
+       (passwords too), battery correction and motor driver settings. If the WiFi settings change, the
+       scanner restarts: rejoin its WiFi afterwards.</p>
+    <button onclick="backupRestore()">Restore</button>
+    <button class="alt" onclick="showRestore(false)">Cancel</button>
+  </div>
+</div>
+
 <div class="modal" id="fmtmodal">
   <div class="card">
     <div style="font-size:18px;font-weight:600" class="warn">Format SD card</div>
     <p><b>This erases everything on the card</b>, including every scan on it, and cannot be undone.
        Copy any scans you want to keep to the PC first.</p>
     <p style="color:var(--dim);font-size:13px">The card becomes FAT32 (any size works). The mount calibration
-       is kept if the card could be read. Takes a few seconds, up to about a minute on a big card.</p>
+       and the settings backup are kept if the card could be read. Takes a few seconds, up to about a minute on a big card.</p>
     <button class="stop" onclick="fmtSd()">Erase and format</button>
     <button class="alt" onclick="showFmt(false)">Cancel</button>
   </div>
@@ -279,6 +305,9 @@ function sdStatus(s, busy) {
                              formatting: 'Formatting...',
                              none: 'No card found. If one is in, try pushing it in again, then format.'}[s.sd_state] || '';
   $('sdbtn').disabled = busy || s.sd_state === 'formatting';
+  $('bksave').disabled = busy || s.sd_state !== 'ok';
+  if (busy || s.sd_state !== 'ok') $('bkrest').disabled = true;
+  else if (bk) $('bkrest').disabled = !bk.exists;
   const cardBusy = busy || s.sd_state !== 'ok';
   if (cardBusy !== scansBusy) {
     scansBusy = cardBusy;
@@ -290,6 +319,52 @@ function sdStatus(s, busy) {
     $('sdmsg').textContent = s.sd_format_result;
     $('sdmsg').style.color = s.sd_state === 'ok' ? 'var(--dim)' : '#f66';
   }
+}
+// Settings backup (Settings -> SD card): vlp_settings.json on the card.
+// The scanner clock is local time counted as UTC (see the time post below).
+let bk = null;
+function bkWhen(t) {
+  if (!t) return '';
+  const d = new Date(t * 1000), p = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+function bkSummary(b) {
+  const bits = [b.saved_at ? 'from ' + bkWhen(b.saved_at) : '', b.project ? `project "${b.project}"` : '',
+                b.wifi_ssid ? `home WiFi "${b.wifi_ssid}"` : ''].filter(Boolean);
+  return bits.length ? ' (' + bits.join(', ') + ')' : '';
+}
+async function loadBackup() {
+  try { bk = await (await fetch('/api/backup')).json(); } catch (e) { bk = {exists:false, message:'Could not reach the scanner'}; }
+  $('bkinfo').textContent = bk.exists ? 'On this card' + bkSummary(bk) + '.' +
+      (bk.auto ? ' Kept up to date each time you save a setting.' : ' Press Back up settings to keep it up to date from now on.')
+    : (bk.message || 'No settings backup on this card') + '.';
+  $('bkrest').disabled = !bk.exists;
+}
+async function backupSave() {
+  $('bkmsg').textContent = 'Backing up...'; $('bkmsg').style.color = 'var(--dim)';
+  const r = await post('backup', {action:'save'});
+  $('bkmsg').textContent = r.message || ''; $('bkmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
+  loadBackup();
+}
+async function showRestore(on) {
+  if (on) { await loadBackup(); if (!bk.exists) { $('bkmsg').textContent = bk.message || ''; return; } $('bkwhat').textContent = bkSummary(bk); }
+  $('bkmodal').style.display = on ? 'flex' : 'none';
+}
+async function backupRestore() {
+  showRestore(false);
+  const r = await post('backup', {action:'restore'});
+  const msg = r.message || '';
+  $('bkmsg').textContent = msg; $('bkmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
+  toast(msg);
+  if (!r.ok) return;
+  $('bkoffer').style.display = 'none';
+  if (r.restarting) return setTimeout(() => location.reload(), 15000);
+  loaded = false;   // refill the boxes with the restored values
+  refresh(); loadBackup();
+}
+function bkStatus(s) {
+  if (s.backup_offer && !bk) loadBackup().then(() => { $('bkofferinfo').textContent = bk && bk.exists ? bkSummary(bk) : ''; });
+  $('bkoffer').style.display = s.backup_offer ? '' : 'none';
 }
 // Scan list (Settings -> SD card): newest first, each with a delete button.
 const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
@@ -446,7 +521,7 @@ async function refresh() {
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy && !cd;
     $('stall').style.display = s.stalled ? '' : 'none';
-    calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy); idleStatus(s);
+    calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy); idleStatus(s); bkStatus(s);
     drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');

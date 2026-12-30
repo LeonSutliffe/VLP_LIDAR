@@ -13,6 +13,7 @@ static const char *TAG = "settings";
 static SemaphoreHandle_t s_lock;
 static vlp_settings_t s;
 static volatile int64_t s_epoch_offset;   // 0 = unknown
+static bool s_fresh = true;
 
 void clock_set_epoch_us(int64_t epoch_us)
 {
@@ -57,6 +58,7 @@ esp_err_t settings_init(void)
     defaults(&s);
     nvs_handle_t h;
     if (nvs_open("vlp", NVS_READONLY, &h) == ESP_OK) {
+        s_fresh = false;
         uint32_t u32;
         uint8_t u8;
         int64_t i64;
@@ -132,3 +134,5 @@ esp_err_t settings_set(const vlp_settings_t *in)
     xSemaphoreGive(s_lock);
     return err;
 }
+
+bool settings_fresh(void) { return s_fresh; }

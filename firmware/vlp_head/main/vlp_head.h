@@ -38,6 +38,7 @@ typedef struct {
 esp_err_t settings_init(void);
 void settings_get(vlp_settings_t *out);
 esp_err_t settings_set(const vlp_settings_t *in);   // validates + saves to NVS
+bool settings_fresh(void);   // nothing saved on this board yet (new or wiped)
 
 // Wall clock from the phone. 0 until set.
 void clock_set_epoch_us(int64_t epoch_us);
@@ -142,6 +143,12 @@ const char *rawlog_sd_format_result(void);  // last format's message, "" if none
 struct cJSON;
 esp_err_t rawlog_list_scans(struct cJSON *out);   // appends {path, bytes, time}
 esp_err_t rawlog_delete_scan(const char *rel);
+// Small files in the card's top folder (the settings backup). Same card
+// rules as the scan list. read: *out is malloc'd (caller frees), NOT_FOUND =
+// no card or no file. write: replaces the file safely.
+#define RAWLOG_SETTINGS_FILE "vlp_settings.json"
+esp_err_t rawlog_read_small(const char *name, char **out, size_t *len);
+esp_err_t rawlog_write_small(const char *name, const char *data, size_t len);
 // Highest scan number in any <project>/<NNNN_...> folder on the card, 0 if none.
 uint32_t rawlog_highest_scan_number(void);
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
@@ -213,6 +220,21 @@ int battery_pct(void);           // rough charge left, -1 if no divider fitted
 // 0 clears the correction. Saved in NVS.
 esp_err_t battery_calibrate(uint32_t actual_mv);
 uint32_t battery_trim(void);     // x10000, 10000 = no correction
+esp_err_t battery_set_trim(uint32_t trim);   // settings restore; INVALID_ARG if out of range
+
+// ---------- settings backup on the SD card (backup.c) ----------
+// Phone Settings -> SD card -> Settings backup. /sdcard/vlp_settings.json
+// holds every saved setting (WiFi passwords included, Leon's choice), the
+// battery correction and the motor driver's settings. Format keeps it.
+// Once this scanner has backed up or restored once, every settings save on
+// the phone refreshes the backup (backup_auto). A fresh board never
+// overwrites a card's backup by itself, so its first job can be a restore.
+struct cJSON;
+esp_err_t backup_save(char *msg, size_t msg_len);
+esp_err_t backup_restore(char *msg, size_t msg_len, bool *restart);
+esp_err_t backup_info(struct cJSON *out);   // what the card's backup holds
+void backup_auto(bool force);               // after a phone settings save (force: driver changed)
+bool backup_offer(void);                    // fresh board + a backup on the card
 
 // ---------- WiFi + phone page (webui.c) ----------
 esp_err_t webui_init(void);
