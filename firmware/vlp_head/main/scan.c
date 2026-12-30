@@ -739,7 +739,7 @@ static void scan_task(void *arg)
                 rawlog_stats_t rs;
                 rawlog_get_stats(&rs);
                 if (rs.write_error) {
-                    fault("SD card write failed (card removed?)");
+                    fault(rawlog_write_error_text());
                     break;
                 }
             }

@@ -59,6 +59,7 @@ static char s_dir[112];
 static int64_t s_epoch_offset_us;
 static uint32_t s_dst_ip;
 static rawlog_stats_t s_stats;
+static char s_err_msg[96];   // first SD write failure of the current scan, for the phone
 static int64_t s_last_lidar_t;
 static SemaphoreHandle_t s_closed;
 static char *s_footer;
@@ -74,6 +75,7 @@ static portMUX_TYPE s_fmt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool rawlog_sd_ok(void) { return s_sd_ok; }
 bool rawlog_active(void) { return s_active; }
+const char *rawlog_write_error_text(void) { return s_err_msg[0] ? s_err_msg : "SD card write failed"; }
 void rawlog_get_stats(rawlog_stats_t *out) { *out = s_stats; }
 
 uint64_t rawlog_sd_free_bytes(void)
@@ -641,10 +643,13 @@ static void write_item(const item_hdr_t *h, const uint8_t *payload)
     size_t w2 = w1 == sizeof(hdr) ? fwrite(payload, 1, h->len, s_file) : 0;
     if (w1 != sizeof(hdr) || w2 != h->len) {
         if (!s_stats.write_error) {
+            int e = errno;
             uint64_t total = 0, free_b = 0;
             esp_vfs_fat_info(MOUNT, &total, &free_b);
-            ESP_LOGE(TAG, "SD write failed: errno %d (%s), wrote %u/%u + %u/%u, port %u, %llu B into part %u, card free %llu MB",
-                     errno, strerror(errno), (unsigned)w1, (unsigned)sizeof(hdr), (unsigned)w2, (unsigned)h->len,
+            snprintf(s_err_msg, sizeof s_err_msg, "SD write failed: e %d (%s) after %llu MB, %llu MB free", e,
+                     strerror(e), (unsigned long long)(s_part_bytes >> 20), (unsigned long long)(free_b >> 20));
+            ESP_LOGE(TAG, "SD write failed: e %d (%s), wrote %u/%u + %u/%u, port %u, %llu B into part %u, card free %llu MB",
+                     e, strerror(e), (unsigned)w1, (unsigned)sizeof(hdr), (unsigned)w2, (unsigned)h->len,
                      (unsigned)h->dport, (unsigned long long)s_part_bytes, (unsigned)s_stats.parts,
                      (unsigned long long)(free_b >> 20));
         }
@@ -712,6 +717,8 @@ static void writer_task(void *arg)
             int fe = fflush(s_file);
             int se = fe == 0 ? fsync(fileno(s_file)) : 0;
             if ((fe || se) && !s_stats.write_error) {
+                snprintf(s_err_msg, sizeof s_err_msg, "SD %s failed: errno %d (%s) after %llu MB", fe ? "flush" : "fsync",
+                         errno, strerror(errno), (unsigned long long)(s_part_bytes >> 20));
                 ESP_LOGE(TAG, "SD %s failed: errno %d (%s), %llu B into part %u", fe ? "flush" : "fsync", errno,
                          strerror(errno), (unsigned long long)s_part_bytes, (unsigned)s_stats.parts);
                 s_stats.write_error = true;
@@ -784,6 +791,7 @@ esp_err_t rawlog_start(const char *project, const char *name, const char *header
     s_file = open_part(1);
     if (!s_file) return ESP_FAIL;
     memset(&s_stats, 0, sizeof(s_stats));
+    s_err_msg[0] = 0;
     s_stats.parts = 1;
     s_last_lidar_t = 0;
     s_epoch_offset_us = clock_epoch_offset_us();

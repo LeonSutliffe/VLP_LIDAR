@@ -164,6 +164,7 @@ void rawlog_udp(int64_t t_us, uint32_t src_ip_be, uint16_t sport, uint16_t dport
 void rawlog_record(int64_t t_us, uint8_t type, const void *body, size_t len);
 void rawlog_event(int64_t t_us, uint16_t code, const char *text);
 void rawlog_get_stats(rawlog_stats_t *out);
+const char *rawlog_write_error_text(void);   // why the last SD write failed, for the fault message
 // Writes the footer, closes the file, writes scan.json. Blocks until done.
 esp_err_t rawlog_stop(const char *footer_json, uint32_t timeout_ms);
 
