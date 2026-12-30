@@ -222,9 +222,19 @@ async function fmtSd() {
   $('sdmsg').textContent = r.message || ''; $('sdmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
   refresh();
 }
+const gb = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
+// Minutes of scanning the free space holds. Each puck packet takes 1264 bytes
+// in scan.pcap (1206 data + 58 pcap/UDP headers); the puck sends 754 a second
+// on single return and 1508 on dual, whatever the RPM. ~20 KB/s more covers
+// encoder records and position packets. Unknown mode (no puck data) counts as
+// single, so the figure is then the best case.
+function scanLeft(s) {
+  const bps = (s.return_mode === 'dual' ? 1508 : 754) * 1264 + 20000;
+  const min = Math.floor(s.sd_free_mb * 1048576 / bps / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
 function sdStatus(s, busy) {
-  const gb = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
-  $('sdinfo').textContent = {ok: `${gb(s.sd_free_mb)} free of ${gb(s.sd_total_mb)}`,
+  $('sdinfo').textContent = {ok: `${gb(s.sd_free_mb)} free of ${gb(s.sd_total_mb)}, about ${scanLeft(s)} of ${s.return_mode === 'dual' ? 'dual-return ' : ''}scanning`,
                              not_fat32: 'A card is in but it is not FAT32 (new cards of 64 GB and up come as exFAT). Format it here.',
                              formatting: 'Formatting...',
                              none: 'No card found. If one is in, try pushing it in again, then format.'}[s.sd_state] || '';
@@ -317,7 +327,7 @@ async function refresh() {
     let head = s.message;
     if (s.state === 'idle') head = s.ready ? 'Ready' : ('Not ready: ' + s.not_ready);
     $('status').textContent = head;
-    const bits = [`${s.lidar_pps} lidar pkt/s`, `SD ${s.sd_free_mb} MB free`];
+    const bits = [`${s.lidar_pps} lidar pkt/s`, s.sd_ok ? `SD ${gb(s.sd_free_mb)} free (~${scanLeft(s)})` : 'no SD card'];
     if (s.return_mode === 'dual') bits.push('dual return');
     bits.push(s.calibration_stale ? 'calibration due' : `${s.scans_since_calibration} scans since calibration`);
     if (busy) bits.unshift(`${s.head_deg.toFixed(1)}°`);
