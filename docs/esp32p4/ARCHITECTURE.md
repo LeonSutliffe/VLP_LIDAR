@@ -172,7 +172,8 @@ reader plus a parser for port 2370.
 
 One scan = one folder on the SD card:
 `<project>/<scan name>/scan.pcap` + `scan.json` (summary written at close).
-Every scan name starts with a running scan number (`0007_...`), then the
+Every scan name starts with a running scan number, then the project
+(`0007_home_...`), then the
 date and time from the phone (or NTP on home WiFi) when the clock is set.
 
 ### No phone needed to scan

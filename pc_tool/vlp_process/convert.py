@@ -91,9 +91,18 @@ def scan_names(pcap: str, header: dict | None = None) -> tuple[str, str]:
     return _safe(header.get("project") or parent), _safe(header.get("scan_name") or folder)
 
 
+def name_has_project(name: str, project: str) -> bool:
+    """True if the scan name already carries the project: "home_..." or the
+    head's own "0007_home_..." (firmware from 2026-12-30 on)."""
+    # The head puts at most the first 12 characters of the project in names.
+    projects = "|".join(re.escape(p) for p in {project, project[:12]})
+    return bool(re.match(r"(\d+_)?(" + projects + r")(_|$)", name))
+
+
 def output_base(pcap: str, header: dict | None = None) -> str:
+    """Output file name (no extension); always has the project in it."""
     project, name = scan_names(pcap, header)
-    return name if name.startswith(project + "_") else f"{project}_{name}"
+    return name if name_has_project(name, project) else f"{project}_{name}"
 
 
 def next_free(path: str) -> str:
@@ -126,9 +135,11 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             tmp = path + ".part"
             if fmt == "pcd":
-                writers[fmt] = PcdStreamWriter(tmp, ("x", "y", "z", "intensity"))
+                writers[fmt] = PcdStreamWriter(tmp, ("x", "y", "z", "intensity"), comments=[
+                    f"project {info.get('project', '')}", f"scan {info.get('scan_name', '')}"])
             elif fmt == "e57":
-                meta = {"description": "VLP_LIDAR scan", "station_name": scan.header.get("scan_name", "scan"),
+                meta = {"description": f"VLP_LIDAR scan, project {info.get('project', '')}",
+                        "station_name": info.get("scan_name") or scan.header.get("scan_name", "scan"),
                         "sensor_vendor": "Velodyne", "sensor_model": "VLP-16",
                         "coordinate_metadata": "metres; origin on the head's turning axis, Z up, X = head direction at scan start"}
                 writers[fmt] = E57StreamWriter(tmp, metadata=meta)
@@ -195,7 +206,9 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
     else:
         say(0.02, "fitting clocks")
         proc = pipeline.Processing(scan, mount)
-        info = {"header": scan.header, "mount_source": source, "tool": f"vlp_process {__version__}"}
+        project, name = scan_names(pcap, scan.header)
+        info = {"project": project, "scan_name": name, "header": scan.header, "mount_source": source,
+                "tool": f"vlp_process {__version__}"}
         report["kind"] = "scan"
         report["outputs"] = write_outputs(proc, scan, targets, info, progress=say)
         report["stats"] = proc.stats

@@ -6,14 +6,14 @@ import json
 import os
 import sys
 
-from PySide6.QtCore import QDir, QModelIndex, QProcess, QProcessEnvironment, Qt, QUrl, Signal
+from PySide6.QtCore import QDir, QModelIndex, QObject, QProcess, QProcessEnvironment, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QFileSystemModel, QHBoxLayout, QHeaderView,
-                               QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton,
+                               QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QProgressDialog, QPushButton,
                                QSplitter, QTableWidget, QTableWidgetItem, QTreeView, QVBoxLayout, QWidget)
 
-from .. import convert
+from .. import convert, history, rawmove
 from .. import mount as mountmod
 from .preview import PreviewPane
 
@@ -195,6 +195,57 @@ class ExistsDialog(QDialog):
         self.accept()
 
 
+class AgainDialog(QDialog):
+    """Some queued scans were converted before: convert again / skip / cancel."""
+
+    def __init__(self, lines, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Converted before")
+        self.choice = "cancel"
+        lay = QVBoxLayout(self)
+        n = len(lines)
+        lay.addWidget(QLabel(("This scan has" if n == 1 else f"These {n} scans have") +
+                             " already been converted (same project and scan name). Are you sure?\n\n"
+                             + "\n".join(lines)))
+        bb = QDialogButtonBox()
+        for label, key in (("Convert again", "again"), ("Skip " + ("it" if n == 1 else "them"), "skip"),
+                           ("Cancel", "cancel")):
+            b = bb.addButton(label, QDialogButtonBox.AcceptRole)
+            b.clicked.connect(lambda _=False, k=key: self._pick(k))
+        lay.addWidget(bb)
+
+    def _pick(self, key):
+        self.choice = key
+        self.accept()
+
+
+class _MoveJob(QObject):
+    """Moves raw scan folders in a background thread (copy + check can take
+    minutes for big scans on an SD card)."""
+    progress = Signal(int, float, str)    # item index in the job, fraction, text
+    moved = Signal(int, str)              # item index, new scan folder
+    failed = Signal(int, str)
+    finished = Signal()
+
+    def __init__(self, jobs, out_dir):
+        super().__init__()
+        self.jobs = jobs                  # [(scan_dir, project)]
+        self.out_dir = out_dir
+        self.stop = False
+
+    def run(self):
+        for i, (scan_dir, project) in enumerate(self.jobs):
+            if self.stop:
+                break
+            try:
+                new = rawmove.move_scan(scan_dir, self.out_dir, project,
+                                        progress=lambda f, t="", i=i: self.progress.emit(i, f, t))
+                self.moved.emit(i, new)
+            except Exception as e:  # noqa: BLE001 - shown to the user, original untouched
+                self.failed.emit(i, f"{type(e).__name__}: {e}")
+        self.finished.emit()
+
+
 # ------------------------------------------------------------------ the tab
 
 class ConvertTab(QWidget):
@@ -206,6 +257,9 @@ class ConvertTab(QWidget):
         self.running = -1
         self.exists_policy = None        # 'overwrite' | 'rename' | 'skip' once "for all" is ticked
         self._buf = b""
+        self.history = history.History(settings.history_path())
+        self.run_done: list[dict] = []    # scans converted in the current run (for the raw-file move)
+        self._move_thread = None
 
         outer = QVBoxLayout(self)
         split = QSplitter(Qt.Horizontal)
@@ -351,7 +405,12 @@ class ConvertTab(QWidget):
                 self._set(r, C_TURNS, f"~{rpm * dur / 60:.1f}" if rpm and dur else "?")
                 self._set(r, C_MOUNT, "scan (embedded)" if emb else ("scan folder" if side else "app settings"),
                           None if (emb or side) else "#b36b00")
-                self._set(r, C_STATUS, "waiting")
+                item["project"], item["name"] = proj, name
+                before = self.history.find(proj, name)
+                if before and not item["calibration"]:
+                    self._set(r, C_STATUS, f"waiting (converted before, {before.get('converted_at', '?')})", "#b36b00")
+                else:
+                    self._set(r, C_STATUS, "waiting")
                 self._set(r, C_OUT, "")
                 added += 1
         if added and self.table.currentRow() < 0:
@@ -472,9 +531,43 @@ class ConvertTab(QWidget):
                 if not out:
                     return
             os.makedirs(out, exist_ok=True)
+        if not self._check_converted_before():
+            return
         self.exists_policy = None
+        self.run_done = []
         self.go.setText("Cancel")
         self._next()
+
+    def _check_converted_before(self) -> bool:
+        """Asks before converting a scan (same project + name) that was
+        converted before. False = the user cancelled the run."""
+        again = []
+        for it in self.items:
+            if it["state"] == "waiting" and not it["calibration"]:
+                e = self.history.find(it["project"], it["name"])
+                if e:
+                    again.append((it, e))
+        if not again:
+            return True
+        lines = [f"{it['project']} / {it['name']}   converted {e.get('converted_at', '?')}"
+                 + (f" ({e['times']} times)" if e.get("times", 1) > 1 else "")
+                 + (f"  to {os.path.dirname(next(iter(e['outputs'].values())))}" if e.get("outputs") else "")
+                 for it, e in again]
+        choice = self.ask_again(lines)
+        if choice == "cancel":
+            return False
+        if choice == "skip":
+            for it, _e in again:
+                it["state"] = "skipped"
+                self._set(self.items.index(it), C_STATUS, "skipped (converted before)", "#777777")
+            return any(it["state"] == "waiting" for it in self.items)
+        return True
+
+    def ask_again(self, lines) -> str:
+        """'again' | 'skip' | 'cancel' (a method so tests can answer it)."""
+        dlg = AgainDialog(lines, self)
+        dlg.exec()
+        return dlg.choice
 
     def _targets(self, it) -> dict | None:
         """Output paths for a scan, after asking about existing files.
@@ -507,6 +600,7 @@ class ConvertTab(QWidget):
         if self.running < 0:
             self.go.setText("Convert")
             self.proc = None
+            self._offer_raw_move()
             return
         r, it = self.running, self.items[self.running]
         targets = {} if it["calibration"] else self._targets(it)
@@ -575,6 +669,11 @@ class ConvertTab(QWidget):
                           + ("  (no footer)" if rep.get("warning") else ""), "#2a8a3a")
                 self._set(r, C_TURNS, st["turns"])
                 self._set(r, C_OUT, "  ".join(os.path.basename(p) for p in rep["outputs"].values()))
+                try:
+                    self.history.record(it["project"], it["name"], os.path.dirname(it["pcap"]), rep["outputs"])
+                except OSError:
+                    pass   # history is a nice-to-have
+                self.run_done.append(it)
         elif msg.get("type") == "error":
             it["state"] = "failed"
             self._set(r, C_STATUS, "failed: " + msg["error"], "#c0392b")
@@ -593,7 +692,105 @@ class ConvertTab(QWidget):
         self.proc = None
         self._next()
 
+    # -------------------------------------------------------------- raw files
+    def _offer_raw_move(self):
+        out = self.out_dir.text().strip()
+        if not out or self.settings.get("offer_raw_move") != "yes":
+            return
+        root = rawmove.raw_root(out)
+        todo = [it for it in self.run_done if it in self.items and not rawmove.is_inside(it["pcap"], root)
+                and os.path.isfile(it["pcap"])]
+        self.run_done = []
+        if not todo:
+            return
+        if self.ask_move(todo, root):
+            self.move_raws(todo, out)
+
+    def ask_move(self, todo, root) -> bool:
+        """Yes/no for moving these raw scans (a method so tests can answer it)."""
+        names = "\n".join(f"{it['project']} / {it['name']}" for it in todo[:15])
+        if len(todo) > 15:
+            names += f"\n... and {len(todo) - 15} more"
+        box = QMessageBox(self)
+        box.setWindowTitle("Move raw scans")
+        box.setIcon(QMessageBox.Question)
+        box.setText(f"Converted. Move the {'raw scan' if len(todo) == 1 else f'{len(todo)} raw scans'} into the "
+                    f"project's output folder?\n\n{os.path.join(root, '<project>', '<scan>')}\n\n{names}")
+        box.setInformativeText("From another drive (the SD card) each scan is copied, the copy is checked, "
+                               "and only then is the original deleted.")
+        yes = box.addButton("Move raw scans", QMessageBox.AcceptRole)
+        box.addButton("Leave them where they are", QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def move_raws(self, todo, out, wait=False):
+        """Moves the raw scan folders of these queue items (background thread).
+        wait=True blocks until done and shows no message (tests). Returns the
+        list of errors when wait=True."""
+        self._mv_todo = todo
+        self._mv_errors = []
+        self._mv_quiet = wait
+        self._mv_dlg = QProgressDialog("Moving raw scans...", "Stop after this scan", 0, 1000, self)
+        self._mv_dlg.setWindowTitle("Move raw scans")
+        self._mv_dlg.setMinimumDuration(300)
+        self._mv_dlg.setWindowModality(Qt.WindowModal)
+        job = _MoveJob([(os.path.dirname(it["pcap"]), it["project"]) for it in todo], out)
+        th = QThread(self)
+        job.moveToThread(th)
+        # Bound methods of this (main-thread) widget: Qt queues the calls
+        # back onto the GUI thread.
+        job.progress.connect(self._mv_progress)
+        job.moved.connect(self._mv_moved)
+        job.failed.connect(self._mv_failed)
+        job.finished.connect(self._mv_finished)
+        self._mv_dlg.canceled.connect(lambda: setattr(job, "stop", True))
+        th.started.connect(job.run)
+        self._move_thread = (th, job)
+        th.start()
+        if wait:
+            from PySide6.QtWidgets import QApplication
+            while self._move_thread is not None:
+                QApplication.processEvents()
+                th.wait(20)
+            return self._mv_errors
+        return None
+
+    def _mv_progress(self, i, f, text):
+        n = len(self._mv_todo)
+        self._mv_dlg.setValue(int(1000 * (i + f) / n))
+        self._mv_dlg.setLabelText(f"{self._mv_todo[i]['name']} ({i + 1}/{n}): {text}")
+
+    def _mv_moved(self, i, new):
+        it = self._mv_todo[i]
+        it["pcap"] = os.path.join(new, os.path.basename(it["pcap"]))
+        if it in self.items:
+            r = self.items.index(it)
+            self._set(r, C_STATUS, self.table.item(r, C_STATUS).text() + "  [raw moved]", "#2a8a3a")
+        try:
+            self.history.moved(it["project"], it["name"], new)
+        except OSError:
+            pass
+
+    def _mv_failed(self, i, err):
+        self._mv_errors.append(f"{self._mv_todo[i]['name']}: {err}")
+
+    def _mv_finished(self):
+        th, _job = self._move_thread
+        th.quit()
+        th.wait(2000)
+        self._move_thread = None
+        self._mv_dlg.reset()
+        self.files.model.refresh_marks()
+        if self._mv_errors and not self._mv_quiet:
+            QMessageBox.warning(self, "Move raw scans", "Not moved (the originals are untouched):\n\n"
+                                + "\n".join(self._mv_errors))
+
     def shutdown(self):
+        if self._move_thread is not None:   # let a copy finish its current file safely
+            th, job = self._move_thread
+            job.stop = True
+            th.quit()
+            th.wait(600000)
         if self.proc is not None:
             self.proc.kill()
             self.proc.waitForFinished(2000)

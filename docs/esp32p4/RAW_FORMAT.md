@@ -9,9 +9,14 @@ One scan = one folder on the SD card:
 ```
 
 Every scan name starts with the scan number (4+ digits), so scans sort in
-the order they were taken even when the head had no clock:
-`0007_20261230_001234` (clock set), `0007_kitchen` (typed name),
-`0007_calibration_20261230_001234`, or plain `0007` (no clock, no name).
+the order they were taken even when the head had no clock, followed by the
+project name (first 12 characters, so the folder name stays under
+the card's 47-character limit), so a scan copied off the card still says
+which project it belongs to: `0007_home_20261230_001234` (clock set),
+`0007_home_kitchen` (typed name), `0007_home_calibration_20261230_001234`,
+or plain `0007_home` (no clock, no name). Scans from firmware before
+2026-12-30 have no project in the name (`0007_20261230_001234`); the PC app
+takes the project from the HEADER or the parent folder for those.
 The number counts up across power cycles, failed or stopped scans,
 calibration scans and firmware updates. It is one past the larger of the
 counter saved in NVS and the highest number already on the card, and it is
@@ -76,7 +81,7 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
 {
   "format": "vlp_lidar_raw", "version": 1,
   "firmware": "0.1.0",
-  "project": "home", "scan_name": "0007_20261206_101500", "scan_number": 7,
+  "project": "home", "scan_name": "0007_home_20261206_101500", "scan_number": 7,
   "note": "kitchen, door open",
   "calibration": false,
   "rpm": 2.0, "duration_s": 60, "direction": 0,

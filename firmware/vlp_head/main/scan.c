@@ -223,8 +223,10 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
 }
 
 // Every scan's name starts with its number, so scans sort in order even
-// when the head has no clock: 0007_20261230_001234, 0007_kitchen,
-// 0007_calibration_20261230_001234, or just 0007 with no clock and no name.
+// when the head has no clock, then the project, so a file copied anywhere
+// still says where it came from: 0007_home_20261230_001234,
+// 0007_home_kitchen, 0007_home_calibration_20261230_001234, or 0007_home
+// with no clock and no name. rawlog_start() makes it safe for a file name.
 static void make_scan_name(const vlp_settings_t *c, bool calibration, uint32_t number, char *out, size_t n)
 {
     int64_t now = clock_epoch_s();
@@ -235,9 +237,10 @@ static void make_scan_name(const vlp_settings_t *c, bool calibration, uint32_t n
         gmtime_r(&t, &tm);
         strftime(stamp, sizeof(stamp), "_%Y%m%d_%H%M%S", &tm);
     }
-    if (calibration) snprintf(out, n, "%04u_calibration%s", (unsigned)number, stamp);
-    else if (c->scan_name[0]) snprintf(out, n, "%04u_%.40s", (unsigned)number, c->scan_name);
-    else snprintf(out, n, "%04u%s", (unsigned)number, stamp);
+    const char *proj = c->project[0] ? c->project : "default";
+    if (calibration) snprintf(out, n, "%04u_%.12s_calibration%s", (unsigned)number, proj, stamp);
+    else if (c->scan_name[0]) snprintf(out, n, "%04u_%.12s_%.28s", (unsigned)number, proj, c->scan_name);
+    else snprintf(out, n, "%04u_%.12s%s", (unsigned)number, proj, stamp);
 }
 
 // The next number: one past both the saved counter and the highest number

@@ -69,7 +69,8 @@ class LazStreamWriter:
         hdr.offsets = np.floor(xyz.min(axis=0)) if xyz.shape[0] else np.zeros(3)
         hdr.scales = np.array([self.scale] * 3)
         hdr.generating_software = "vlp_process"
-        hdr.system_identifier = "VLP_LIDAR"
+        proj = str((self.info or {}).get("project") or "")
+        hdr.system_identifier = (f"VLP_LIDAR {proj}" if proj else "VLP_LIDAR").encode("ascii", "replace").decode()[:31]
         if self.info:
             hdr.vlrs.append(laspy.VLR(user_id="VLP_LIDAR", record_id=1, description="scan info JSON",
                                       record_data=json.dumps(self.info, default=str).encode("utf-8")))

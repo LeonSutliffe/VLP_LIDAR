@@ -15,10 +15,17 @@ import numpy as np
 NL = chr(10)
 
 
-def _header(field_names, n: int) -> bytes:
+def _comment(text: str) -> str:
+    """One '#' comment line (PCD allows them in the header), ASCII only."""
+    text = " ".join(str(text).split())
+    return "# " + text.encode("ascii", "replace").decode("ascii") + NL
+
+
+def _header(field_names, n: int, comments=()) -> bytes:
     k = len(field_names)
     return "".join([
         "# .PCD v0.7 - Point Cloud Data file format", NL,
+        *(_comment(c) for c in comments),
         "VERSION 0.7", NL,
         "FIELDS " + " ".join(field_names), NL,
         "SIZE " + " ".join(["4"] * k), NL,
@@ -39,9 +46,10 @@ class PcdStreamWriter:
     the points go to a side file first; close() writes the header and
     copies the points after it (disk speed, a few seconds per GB)."""
 
-    def __init__(self, path: str, field_names):
+    def __init__(self, path: str, field_names, comments=()):
         self.path = path
         self.field_names = tuple(field_names)
+        self.comments = tuple(comments)   # extra '# ...' header lines, e.g. the project
         self.n = 0
         self._body_path = path + ".points"
         self._body = open(self._body_path, "wb")
@@ -56,7 +64,7 @@ class PcdStreamWriter:
         self._body.close()
         try:
             with open(self.path, "wb") as f, open(self._body_path, "rb") as body:
-                f.write(_header(self.field_names, self.n))
+                f.write(_header(self.field_names, self.n, self.comments))
                 shutil.copyfileobj(body, f, 16 * 1024 * 1024)
                 f.flush()
                 os.fsync(f.fileno())

@@ -27,8 +27,21 @@ the Firmware tab the app is up to date too (it offers a restart).
    folders from here or from Explorer. A parent folder adds every scan in it.
    Dropping folders on the desktop shortcut works too.
 3. Tick **PCD / E57 / LAZ**, pick the output folder, press **Convert**.
-   Files are named `<project>_<scan>.<ext>`. If one already exists you're
-   asked: overwrite, save as `_2`, or skip, with "do this for all".
+   Files are named after the scan, which always includes the project
+   (`0007_home_kitchen.laz`; older scans without it become
+   `home_0007_kitchen.laz`). The project and scan name are also inside every
+   file: `# project` / `# scan` lines in the PCD header, the LAZ system
+   identifier and scan-info record, and the E57 description. If a file
+   already exists you're asked: overwrite, save as `_2`, or skip, with "do
+   this for all".
+   The app remembers every scan it has converted (project + scan name, in
+   `%APPDATA%\VLP_LIDAR\vlp_process\converted_scans.json`). Queueing one
+   again marks it "converted before", and Convert asks: convert again, skip
+   them, or cancel.
+   After a run, it offers to move the raw scans into
+   `<output folder>\raw files\<project>\<scan>\`. From another drive (the
+   SD card) each scan is copied, every file is read back and checked, and
+   only then is the original deleted; on the same drive it is a rename.
 4. Click a scan to see a quick low-res **preview** and its info (turns,
    return mode, clock fit, which mount values it will use, the head's check).
 

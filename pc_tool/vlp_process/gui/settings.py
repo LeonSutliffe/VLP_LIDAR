@@ -20,12 +20,19 @@ _DEFAULTS = {
     "port": "",
     "baud": 115200,
     "scanner_addr": "4.3.2.1",
+    "offer_raw_move": "yes",   # after converting, offer to move raws into <output>/raw files
 }
 
 
 class Settings:
     def __init__(self, org: str = "VLP_LIDAR", app: str = "vlp_process"):
         self.q = QSettings(org, app)
+        self.app = app
+
+    def history_path(self) -> str:
+        """converted_scans.json for this app name (tests use their own)."""
+        from .. import history
+        return history.default_path(self.app)
 
     def get(self, key: str):
         default = _DEFAULTS.get(key)
