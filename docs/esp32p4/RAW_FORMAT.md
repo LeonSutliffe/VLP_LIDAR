@@ -24,7 +24,9 @@ on. Each part is a complete pcap with its own global header; records run on
 without a gap. The header record is only in scan.pcap and the footer only in
 the last part. Readers join the parts in number order (the PC app does this
 when given scan.pcap). Single return reaches 4 GB after about 70 minutes,
-dual after about 35. scan.json's `files` says how many parts were written.
+dual after about 35, so with the 10-minute scan limit (a 10-minute dual scan
+is about 1.2 GB) this is only a safety net. scan.json's `files` says how many
+parts were written.
 
 ## scan.pcap
 

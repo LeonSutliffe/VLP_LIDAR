@@ -477,6 +477,7 @@ static void begin_scan(bool calibration)
     settings_get(&sc.cfg);   // the count may have just been reset
     sc.rpm = calibration ? CAL_RPM : sc.cfg.rpm;
     sc.duration_s = calibration ? CAL_DURATION_S : sc.cfg.duration_s;
+    if (sc.duration_s > SCAN_MAX_S) sc.duration_s = SCAN_MAX_S;   // hard 10 min limit
     set_state(SCAN_PRECHECK, "Checking...");
     puck_wake();   // spins up a resting puck while the rest is checked
     if (motor_hold() != ESP_OK) {

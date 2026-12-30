@@ -429,7 +429,7 @@ static esp_err_t h_settings(httpd_req_t *r)
     esp_err_t err = settings_set(&c);
     return ok(r, err, err == ESP_OK ? (ap_changed ? "Saved. Restart the scanner, then join the hotspot with the new password."
                                        : wifi_changed ? "Saved. Restart the scanner to join the new WiFi." : "Saved")
-                                    : "RPM must be 0.125-20, duration 5-3600 s");
+                                    : "RPM must be 0.125-20, duration 5-600 s (10 min max)");
 }
 
 static esp_err_t h_driver_get(httpd_req_t *r)

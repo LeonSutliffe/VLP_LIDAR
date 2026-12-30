@@ -8,6 +8,9 @@
 #include "esp_err.h"
 
 #define VLP_FW_VERSION "0.1.0"
+// Hard limits on one scan's length (Leon: never more than 10 minutes).
+#define SCAN_MIN_S 5
+#define SCAN_MAX_S 600
 
 // ---------- settings (settings.c) ----------
 typedef struct {

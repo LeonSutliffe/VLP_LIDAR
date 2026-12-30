@@ -65,6 +65,9 @@ esp_err_t settings_init(void)
         get_str(h, "scan_note", s.note, sizeof(s.note));
         if (nvs_get_u32(h, "rpm_milli", &u32) == ESP_OK) s.rpm = u32 / 1000.0f;
         if (nvs_get_u32(h, "duration", &u32) == ESP_OK) s.duration_s = u32;
+        // Older firmware allowed up to 3600 s: pull a longer saved value down.
+        if (s.duration_s > SCAN_MAX_S) s.duration_s = SCAN_MAX_S;
+        if (s.duration_s < SCAN_MIN_S) s.duration_s = SCAN_MIN_S;
         if (nvs_get_u8(h, "direction", &u8) == ESP_OK) s.direction = u8;
         if (nvs_get_u8(h, "acc", &u8) == ESP_OK) s.acc = u8;
         if (nvs_get_u32(h, "since_cal", &u32) == ESP_OK) s.scans_since_cal = u32;
@@ -96,7 +99,7 @@ void settings_get(vlp_settings_t *out)
 esp_err_t settings_set(const vlp_settings_t *in)
 {
     if (in->rpm < 0.125f || in->rpm > 20.0f) return ESP_ERR_INVALID_ARG;
-    if (in->duration_s < 5 || in->duration_s > 3600) return ESP_ERR_INVALID_ARG;
+    if (in->duration_s < SCAN_MIN_S || in->duration_s > SCAN_MAX_S) return ESP_ERR_INVALID_ARG;
     if (strlen(in->ap_pass) < 8) return ESP_ERR_INVALID_ARG;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s = *in;

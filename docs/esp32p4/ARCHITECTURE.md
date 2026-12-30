@@ -48,7 +48,8 @@ Scan sequence:
    mount offsets, calibration ids, start encoder count).
 3. Start rotation at the RPM set on the phone (MKS speed mode, 0xF6) with a gentle ramp.
    Logging starts **before** motion, so the ramp is recorded too.
-4. Keep turning until the scan duration set on the phone has passed,
+4. Keep turning until the scan duration set on the phone (5 s to 10 min,
+   a hard limit) has passed,
    then ramp down. RPM x duration may be several turns; that is fine. The
    phone warns if the settings give less than one full turn.
 5. Write the footer, close and `fsync`.

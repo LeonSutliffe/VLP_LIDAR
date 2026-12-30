@@ -102,7 +102,7 @@
     <label>Preset</label><div class="row" id="presets"></div>
     <div class="row">
       <div><label>RPM</label><input id="rpm" type="number" step="0.125" min="0.125" max="20"></div>
-      <div><label>Duration (s)</label><input id="duration_s" type="number" step="1" min="5" max="3600"></div>
+      <div><label>Duration (s)</label><input id="duration_s" type="number" step="1" min="5" max="600"></div>
     </div>
     <div id="turns" class="warn" style="font-size:13px;margin-top:6px"></div>
     <button class="alt" onclick="save()">Save settings</button>
@@ -424,7 +424,9 @@ function preset(i) { $('rpm').value = PRESETS[i].rpm; $('duration_s').value = PR
 function turns() {
   markPreset();
   const t = parseFloat($('rpm').value) * parseInt($('duration_s').value) / 60;
-  $('turns').textContent = isFinite(t) ? (t < 1 ? `Only ${t.toFixed(2)} turns: less than a full 360°` : '') : '';
+  const d = parseInt($('duration_s').value);
+  $('turns').textContent = d > 600 ? 'Longest scan is 600 s (10 min)'
+    : isFinite(t) ? (t < 1 ? `Only ${t.toFixed(2)} turns: less than a full 360°` : '') : '';
 }
 ['rpm','duration_s'].forEach(id => $(id).addEventListener('input', turns));
 async function refresh() {
