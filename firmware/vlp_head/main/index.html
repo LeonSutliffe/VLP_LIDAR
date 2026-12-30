@@ -124,6 +124,7 @@
       <button class="alt" onclick="show(true)">Encoder calibration...</button>
       <details id="adv" ontoggle="if (this.open) readDriver()" style="margin-top:12px">
         <summary>Advanced: motor driver</summary>
+        <div id="mksonly">
         <p class="warn" style="font-size:13px">Saved in the MKS driver itself. Too much current overheats the motor
            and driver; start low and feel the motor after a long scan. Changing microstep or work mode changes
            how RPM is sent, which the scanner handles.</p>
@@ -138,8 +139,11 @@
         </div>
         <label><input id="interpolation" type="checkbox" style="width:auto"> Microstep interpolation</label>
         <label><input id="overcurrent" type="checkbox" style="width:auto"> Overcurrent protection</label>
+        </div>
+        <p id="ddtnote" class="warn" style="font-size:13px;display:none">Brushless motor: it has no driver settings here.
+           Only the spin direction is used (acceleration is fixed in the firmware).</p>
         <div class="row">
-          <div><label>Acceleration (0 = instant, higher = gentler)</label><input id="acc" type="number" min="0" max="255"></div>
+          <div id="accbox"><label>Acceleration (0 = instant, higher = gentler)</label><input id="acc" type="number" min="0" max="255"></div>
           <div><label>Spin direction</label>
             <select id="direction" style="width:100%;padding:10px;border-radius:8px;background:#0f1115;color:var(--fg);border:1px solid #333">
               <option value="0">Forward</option><option value="1">Reverse</option>
@@ -213,9 +217,20 @@
 <div class="modal" id="modal">
   <div class="card">
     <div style="font-size:18px;font-weight:600" class="warn">Encoder calibration</div>
+    <div id="encmks">
     <p><b>Disconnect the base before running this.</b> The motor must turn freely with no load.
        It turns on its own for a while and must not be interrupted.</p>
     <button class="stop" onclick="encCal()">Base is disconnected, run it</button>
+    </div>
+    <div id="encmt" style="display:none">
+    <p>The MT6835 head encoder calibrates itself while the head spins steadily on its base
+       at <b id="encrpm">37</b> RPM for more than 64 turns, about 2 minutes. The result is saved in the encoder chip.</p>
+    <p><b>Stand clear and check nothing can catch or wind up</b> (cables, the lidar's lead). Stop cancels it.
+       Run it again if the magnet or encoder board is ever moved.</p>
+    <p id="encstate" style="color:var(--dim);font-size:13px"></p>
+    <button class="stop" onclick="encCal()">Spin the head and calibrate</button>
+    </div>
+    <p id="encnone" style="display:none">No encoder that can be calibrated is answering.</p>
     <button class="alt" onclick="show(false)">Cancel</button>
   </div>
 </div>
@@ -439,7 +454,22 @@ function idleStatus(s) {
   if (s.motor_released) bits.push('motor is released now');
   $('idlemsg').textContent = bits.join(', ');
 }
-async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
+async function encCal() { show(false); const r = await post('encoder_calibration', {confirmed:true}); toast(r.message || ''); }
+// Which parts were found: brushless motor + MT6835, or the stepper.
+function motorStatus(s) {
+  const mt = s.encoder === 'mt6835', mks = s.motor === 'stepper';
+  $('encmt').style.display = mt ? '' : 'none';
+  $('encmks').style.display = !mt && mks ? '' : 'none';
+  $('encnone').style.display = !mt && !mks ? '' : 'none';
+  $('encrpm').textContent = s.encoder_cal_rpm;
+  $('encstate').textContent = mt ? ({ok: 'Encoder is self-calibrated.', failed: 'Last calibration failed.', none: 'Not calibrated yet.', running: 'Calibrating now.'}[s.encoder_cal] || '') : '';
+  $('mksonly').style.display = s.motor === 'brushless' ? 'none' : '';
+  $('ddtnote').style.display = s.motor === 'brushless' ? '' : 'none';
+  $('accbox').style.display = s.motor === 'brushless' ? 'none' : '';
+  // The brushless motor only takes whole RPM.
+  const whole = s.motor === 'brushless';
+  $('rpm').step = whole ? '1' : '0.125'; $('rpm').min = whole ? '1' : '0.125';
+}
 async function save() {
   const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value, note:$('note').value,
                                     rpm:parseFloat($('rpm').value), duration_s:parseInt($('duration_s').value)});
@@ -542,7 +572,7 @@ async function refresh() {
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
     $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy && !cd;
     $('stall').style.display = s.stalled ? '' : 'none';
-    calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy); idleStatus(s); bkStatus(s);
+    motorStatus(s); calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy); idleStatus(s); bkStatus(s);
     drawLight(s, busy); drawBattery(s);
     $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
@@ -603,8 +633,20 @@ function statusItems(s, busy) {
   else if (!busy && s.lidar_pps < 100 && !s.puck_resting)
     add('bad', s.lidar_link ? 'No data from the puck (cable is connected: check it is powered and its IP)'
                             : 'No puck: no Ethernet link to the VLP-16 (check power and cable)');
-  if (!s.mks_ok) add('bad', 'No motor: the motor driver is not answering');
-  if (s.stalled) add('bad', 'Motor stalled: tap Release stall, or hold the button 1.5 s');
+  if (!s.mks_ok) add('bad', 'No motor: the motor is not answering (check its power and the RS485 wires)');
+  if (s.stalled) add('bad', s.motor === 'brushless' ? `Motor fault: ${s.motor_fault || 'unknown'} (it clears itself after about 5 s)`
+                                                    : 'Motor stalled: tap Release stall, or hold the button 1.5 s');
+  if (s.encoder === 'mt6835') {
+    if (s.encoder_weak) add('bad', 'Encoder magnet too weak: check the magnet gap (1-3 mm) and that it is centred');
+    if (s.encoder_low_voltage) add('bad', 'Encoder supply too low: it needs 3.3 V');
+    if (s.encoder_cal !== 'ok' && s.state !== 'encoder_calibration')
+      add('warn', 'Head encoder not self-calibrated: Settings → Encoder calibration (about 2 minutes)');
+    if (!s.encoder_crc) add('warn', 'Encoder readings are not CRC-checked (CRC never matched)');
+  } else if (s.encoder === 'motor') {
+    add('warn', s.encoder_wired ? 'No MT6835 encoder answering: using the motor\'s own rough angle (check the 6 encoder wires)'
+                                : 'Using the motor\'s own rough angle (no MT6835 set up)');
+  } else if (s.encoder === 'none' && s.mks_ok) add('bad', 'No head encoder');
+  if (s.motor === 'brushless' && s.motor_temp_c >= 70) add('warn', `Motor is hot (${s.motor_temp_c} °C)`);
   if (s.battery_present) {
     if (s.battery_mv < s.battery_refuse_mv) add('bad', `Battery too low to scan (${(s.battery_mv / 1000).toFixed(1)} V)`);
     else if (s.battery_mv < s.battery_warn_mv) add('warn', `Battery low (${s.battery_pct}%), charge it soon`);

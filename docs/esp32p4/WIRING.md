@@ -29,11 +29,18 @@ in `idf.py menuconfig` (VLP_LIDAR menu), not in the code.
 Everything is on the **P2 header**: the 26-pin header on the right-hand side
 when the USB-C port is at the top, except the battery divider, which goes to
 **GPIO21 on the left-hand header** (GPIO53 is the only ADC pin on the right
-header, and it is tied to the speaker amplifier through R71).
+header, and it is tied to the speaker amplifier through R71), and the
+**MT6835 head encoder**, which also goes on the left-hand header (the right
+one has no spare pins left; see [MT6835 head encoder](#mt6835-head-encoder-left-header-p1)).
+
+The motor can be either the **DDT brushless hub motor** (M0602C family) or the
+old **MKS SERVO42D stepper**. Both use the same RS485 wires and MAX3483
+module, and the firmware finds out at boot which one answers, so the same
+build runs either.
 
 | Function | GPIO | Goes to | Notes |
 |---|---|---|---|
-| RS485 TX | **2** | MAX3483 DI | UART1 |
+| RS485 TX | **2** | MAX3483 DI | UART1 (brushless motor or MKS) |
 | RS485 RX | **3** | MAX3483 RO | UART1 |
 | RS485 direction | **6** | MAX3483 DE **and** /RE tied together | Driven by the UART in hardware (RS485 half-duplex mode) |
 | Start button | **46** | Button switch to GND | Internal pull-up, no resistor needed. Short press = start scan, hold 1.5 s = release stall |
@@ -43,6 +50,11 @@ header, and it is tied to the speaker amplifier through R71).
 | Battery voltage | **21** (left header) | Middle of the divider | ADC1 channel 5. Check the silkscreen |
 | 3.3 V, GND | | MAX3483 VCC/GND, LED common +, button | Several 3V3 and GND pins on the same header |
 | Spare | 0 | | Crystal pad, slow GPIO only |
+| Encoder SCK | **4** (left header) | MT6835 SCK | SPI2 |
+| Encoder MOSI | **5** (left header) | MT6835 MOSI/SDI | |
+| Encoder MISO | **20** (left header) | MT6835 MISO/SDO | |
+| Encoder CS | **22** (left header) | MT6835 CSN | |
+| Encoder CAL_EN | **23** (left header) | MT6835 CAL_EN | 10 kΩ to GND as well |
 
 Still taken on this header: 45 (microSD power) and 54 (WiFi chip reset).
 
@@ -67,14 +79,91 @@ Still taken on this header: 45 (microSD power) and 54 (WiFi chip reset).
 The photo is of the WiFi-6 (C5) version; the C6 board's P2 header carries
 the same GPIOs. Check the silkscreen before soldering.
 
-### MAX3483 module
+### MAX3483 module (brushless motor or MKS stepper)
 
 - VCC to the P4's **3.3 V** (the MAX3483 is a 3.3 V part; do not use 5 V).
 - GND to GND.
-- A and B to the MKS SERVO42D's A and B. If nothing answers at first, swap
-  A and B; labels differ between makers.
+- A and B to the motor's RS485 A and B (brushless motor's RS485 lead, or the
+  MKS SERVO42D's A and B). If nothing answers at first, swap A and B; labels
+  differ between makers.
+- Brushless motor: 115200 baud, motor ID 1 (its factory default; change
+  `VLP_DDT_ID` in menuconfig if yours was set to something else). Only one
+  motor on the bus.
 - One 120 Ω termination across A–B at each end is normal for long runs; for
   a short cable inside the head it usually works without.
+
+### MT6835 head encoder (left header, P1)
+
+The MT6835 measures the head's angle on the base: 21 bits per turn, about
+±0.07° once it has calibrated itself (Settings → Encoder calibration on the
+phone). It replaces the motor's own encoder for the scan angle. Until it is
+fitted, scans use the brushless motor's own angle and are marked
+"rough head angle" (stepper: the MKS encoder, as before).
+
+Use a ready-made MT6835 board (with its 0.1 µF decoupling capacitor) and its
+**diametrically magnetised** 10 × 2.5 mm disc magnet.
+
+| MT6835 pin | P4 GPIO | P1 pin | Notes |
+|---|---|---|---|
+| VDD | 3V3 | 17 | **3.3 V only**, never 5 V (the P4's pins aren't 5 V tolerant) |
+| GND | GND | 14 (or 20) | |
+| SCK / SCLK | **4** | 12 | SPI clock, 4 MHz |
+| MOSI / SDI | **5** | 11 | |
+| MISO / SDO | **20** | 13 | |
+| CSN / CS | **22** | 16 | |
+| CAL_EN | **23** | 7 | **Plus a 10 kΩ resistor from CAL_EN to GND**, so it can't start calibrating while the P4 boots |
+| PWM, A, B, Z | – | | Leave unconnected |
+
+P1 pin numbers count down the left header with the USB-C port at the top
+(pin 1 = 3V3 at the top, odd pins in one column, even in the other). Check
+every one against the silkscreen before soldering.
+
+```
+P1 (left header), only the pins we use:
+ pin 7  GPIO23 ── CAL_EN ──┬── 10 kΩ ── GND
+ pin 11 GPIO5  ── MOSI
+ pin 12 GPIO4  ── SCK
+ pin 13 GPIO20 ── MISO
+ pin 14 GND    ── GND
+ pin 15 GPIO21 ── battery divider (already wired)
+ pin 16 GPIO22 ── CSN
+ pin 17 3V3    ── VDD
+```
+
+- Keep the six wires short (under about 15 cm) and together; twist GND with SCK
+  if they run near the motor wires.
+- Pins changed? Set them in menuconfig, VLP_LIDAR → Head encoder (MT6835).
+  CS = -1 tells the firmware there's no MT6835.
+- GPIO26/27 are avoided on purpose: they are the P4's second USB port.
+
+**Mounting the magnet**
+
+- Magnet on the turning axis, chip centre within **0.3 mm** of it.
+- **1 to 3 mm** gap between magnet and chip.
+- As far from the motor's own magnets as you can; they skew the reading.
+- Everything rigid. If the magnet or board ever moves, run the encoder
+  calibration again.
+- If the phone says "Encoder magnet too weak", the gap is too big or the
+  magnet is off-centre (or it isn't a diametric magnet).
+
+**Direction**: the head angle has to count up the same way as the old stepper
+encoder did. If the first scans come out mirrored or smeared, tick
+"Reverse the encoder's direction" (VLP_LIDAR → Head encoder) and rebuild.
+
+**Self-calibration** (phone: Settings → Encoder calibration...): the head spins
+on its base at 37 RPM for about 2 minutes (more than 64 turns), the chip
+calibrates while CAL_EN is high, and a good result is saved in the chip's
+EEPROM. Switch the scanner off and on afterwards and check the phone's status
+light no longer says "Head encoder not self-calibrated".
+
+### Brushless motor (DDT M0602C family)
+
+- Power: its own supply wires to the **12 V rail** (it accepts 7.5–28 V).
+- RS485 A/B to the MAX3483 module, as for the MKS (above). Grounds together.
+- Whole RPM only (1, 2, 3...); the phone's RPM box steps by 1 when it's fitted.
+- It has no settings page: the phone's "Advanced: motor driver" only keeps
+  the spin direction. Faults (stall, overcurrent, too hot) stop a scan and
+  clear themselves after about 5 s.
 
 ### Battery divider (Makita 18 V, 21.0 V full)
 
@@ -134,11 +223,11 @@ GPIO46 ─────── switch ── GND
 
 ```
 Makita 18 V ── 12 V regulator ──┬── VLP-16 interface box
-                                ├── MKS SERVO42D
+                                ├── brushless motor (or MKS SERVO42D)
                                 └── 12→5 V buck ── ESP32-P4-NANO 5 V pin (or USB-C)
 ```
 
-Connect all grounds together (battery −, MKS GND, P4 GND, RS485 module GND).
+Connect all grounds together (battery −, motor GND, P4 GND, RS485 module GND, MT6835 GND).
 
 ### Ethernet
 

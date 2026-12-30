@@ -66,11 +66,25 @@ Body by type:
 
 | Type | Name | Body | pcap timestamp means |
 |---|---|---|---|
-| 1 | ENCODER | i64 cumulative encoder counts (16384 per motor turn), u32 read round-trip µs, u8 flags | midpoint of the RS485 request and reply |
+| 1 | ENCODER | i64 running head-angle count (`encoder_counts_per_rev` per head turn, never wraps), u32 read time µs, u8 flags | MT6835: start of the SPI read (when the chip latches the angle). Motor encoders: midpoint of the RS485 request and reply |
 | 2 | EVENT | u16 code, UTF-8 text | when it happened |
 | 3 | HEADER | UTF-8 JSON | scan opened |
 | 4 | FOOTER | UTF-8 JSON | scan closed |
 | 5 | BATTERY | u32 millivolts | when read |
+| 6 | MOTOR | brushless motor feedback: i16 current (raw, 32767 = 8 A), i16 speed (rpm), u16 motor angle (raw), u8 fault bits, u8 control mode, i16 speed setpoint sent | midpoint of the RS485 request and reply |
+
+Where the ENCODER count comes from is the HEADER's `encoder`:
+
+| `encoder` | Counts per head turn | Flags |
+|---|---|---|
+| `mt6835` | 2,097,152 (21 bits) | MT6835 status: bit 0 overspeed, bit 1 weak magnet, bit 2 low supply |
+| `mks` | 16,384 (stepper driver's encoder; also every scan from before 2026-12-31, which has no `encoder` key) | 0 |
+| `motor` | 32,768 (brushless motor's own angle, rough: only until the MT6835 is fitted) | 0 |
+
+The firmware applies the MT6835's direction setting before logging, so
+`encoder_sign` is always 1. MOTOR records come at about 20 Hz with the
+MT6835 (every 5th encoder read), or with every encoder read when the
+motor's own angle is the encoder. Readers that don't know type 6 skip it.
 
 Event codes: 1 motor start, 2 target speed reached (informational), 3 stop
 requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
@@ -84,15 +98,20 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
   "project": "home", "scan_name": "0007_home_20261206_101500", "scan_number": 7,
   "note": "kitchen, door open",
   "calibration": false,
-  "rpm": 2.0, "duration_s": 60, "direction": 0,
-  "encoder_counts_per_rev": 16384, "encoder_sign": 1,
-  "microstep": 128,
+  "rpm": 4, "duration_s": 60, "direction": 0,
+  "motor": "brushless", "encoder": "mt6835",
+  "encoder_counts_per_rev": 2097152, "encoder_sign": 1,
+  "encoder_self_calibrated": 1, "motor_temp_c": 31,
   "epoch_offset_us": 1765015500000000,
   "start_counts": 123456,
   "scans_since_calibration": 3,
   "mount": { "mount_roll_deg": 90.0, "mount_pitch_deg": 270.0, "...": "..." }
 }
 ```
+
+`motor` is `brushless` or `stepper`. `microstep` is only there for the
+stepper, `motor_temp_c` only for the brushless motor, and
+`encoder_self_calibrated` only for the MT6835.
 
 `note` is optional: free text (up to 127 bytes of UTF-8) typed on the phone
 page for the next scan. The head clears it once a scan has used it, so it is
@@ -119,7 +138,19 @@ Taking a calibration scan does not reset it by itself; the new file does.
 
 Totals and the completeness check: lidar packet count, gaps, degrees turned,
 RS485 errors, SD stalls, battery at end, and a `result` of `ok`, `warn` or
-`fail` with reasons. The same object is written to `scan.json`.
+`fail` with reasons. Encoder-related warnings: "rough head angle (motor's own
+encoder, no MT6835)", "head encoder not self-calibrated", "encoder magnet
+weak at times" (`encoder_weak_samples`). With the brushless motor it also has
+`motor_temp_c_end` and `motor_errors`.
+
+With the MT6835 fitted, `encoder_check` compares it with the motor's own
+encoder (a check only; the point cloud uses the MT6835 alone):
+`motor_turn_deg`, `encoder_turn_deg`, `max_gap_deg` and `ratio` (motor turn
+/ encoder turn, should be about 1.0; far off means the motor's angle scale
+is not the assumed 32,768 per turn). Each problem is flagged once as an
+EVENT warning and a footer reason, and the scan carries on: the two drift
+more than 5° apart, the gap jumps more than 2° within 50 ms, or one stands
+still for 1 s while the other turns more than 1°. The same object is written to `scan.json`.
 
 ## Calibration download (phone page)
 

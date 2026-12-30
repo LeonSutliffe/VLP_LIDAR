@@ -44,19 +44,70 @@ menu "VLP_LIDAR"
             default -1
     endmenu
 
-    menu "Motor (MKS SERVO42D)"
+    # The motor is found by asking at boot (brushless DDT first, then the MKS
+    # stepper), so one build works with either. Both use the RS485 pins above.
+    menu "Motor (brushless DDT or MKS SERVO42D stepper)"
         config VLP_MKS_UART_NUM
-            int "UART number"
+            int "RS485 UART number (both motors)"
             default 1
         config VLP_MKS_BAUD
-            int "Baud rate"
+            int "RS485 baud rate (both motors)"
             default 115200
         config VLP_MKS_ADDRESS
-            int "Slave address"
+            int "MKS stepper: slave address"
             default 1
-        config VLP_ENCODER_POLL_HZ
-            int "Encoder read rate during a scan (Hz)"
+        config VLP_DDT_ID
+            int "Brushless (DDT) motor ID"
+            range 1 253
+            default 1
+        config VLP_DDT_RAMP
+            int "Brushless: speed ramp, 0.1 ms per rpm (0 = motor default, 255 max)"
+            range 0 255
             default 100
+            help
+                How gently the brushless motor changes speed. 100 = 10 ms per rpm,
+                so a 4 RPM scan reaches speed in 0.04 s and the 37 RPM encoder
+                calibration in about 0.4 s.
+        config VLP_ENCODER_POLL_HZ
+            int "Head angle read rate during a scan (Hz)"
+            default 100
+    endmenu
+
+    menu "Head encoder (MT6835)"
+        config VLP_ENC_SCK_GPIO
+            int "SPI SCK (MT6835 SCK)"
+            default 4
+        config VLP_ENC_MOSI_GPIO
+            int "SPI MOSI (MT6835 MOSI / SDI)"
+            default 5
+        config VLP_ENC_MISO_GPIO
+            int "SPI MISO (MT6835 MISO / SDO)"
+            default 20
+        config VLP_ENC_CS_GPIO
+            int "SPI CS (MT6835 CSN), -1 = no MT6835 fitted"
+            default 22
+        config VLP_ENC_CAL_EN_GPIO
+            int "MT6835 CAL_EN (10k pull-down to GND), -1 = wired by hand"
+            default 23
+        config VLP_ENC_SPI_KHZ
+            int "SPI clock (kHz)"
+            range 100 10000
+            default 4000
+        config VLP_ENC_REVERSE
+            bool "Reverse the encoder's direction"
+            default n
+            help
+                The head angle must go up when the head turns the same way it
+                did with the old stepper encoder. If scans come out mirrored or
+                smeared after fitting the MT6835, tick this and rebuild.
+        config VLP_ENC_CAL_RPM
+            int "Head speed for the encoder's self-calibration (RPM, 25-190)"
+            range 25 190
+            default 37
+            help
+                The MT6835 calibrates itself while it turns at a steady speed for
+                more than 64 turns. 37 RPM sits in its slowest band (25-50 RPM)
+                and takes about 2 minutes.
     endmenu
 
     menu "Button"

@@ -79,6 +79,63 @@ typedef struct {
 esp_err_t mks_read_config(mks_config_t *out);
 esp_err_t mks_write_config(const mks_config_t *cfg, const mks_config_t *old, char *msg, size_t msg_len);
 
+// ---------- DDT brushless motor over RS485 (ddt.c) ----------
+#include "ddt_frame.h"
+esp_err_t ddt_drive(int16_t setpoint, uint8_t ramp, bool brake, ddt_feedback_t *fb, int64_t *t_mid_us, uint32_t *rtt_us);
+esp_err_t ddt_query(ddt_feedback_t *fb);
+esp_err_t ddt_set_mode(uint8_t mode);
+uint32_t ddt_error_count(void);
+
+// ---------- MT6835 head encoder on SPI (mt6835.c) ----------
+esp_err_t mt6835_init(void);          // NOT_SUPPORTED = no CS pin set in menuconfig
+esp_err_t mt6835_read(uint32_t *angle, uint8_t *status, int64_t *t_us, uint32_t *dur_us);
+esp_err_t mt6835_read_reg(uint16_t addr, uint8_t *val);
+esp_err_t mt6835_write_reg(uint16_t addr, uint8_t val);
+int mt6835_cal_state(void);           // MT6835_CAL_*, -1 no answer
+esp_err_t mt6835_set_autocal_rpm(float rpm);
+void mt6835_cal_enable(bool on);      // CAL_EN pin
+esp_err_t mt6835_program_eeprom(void);
+uint32_t mt6835_error_count(void);
+bool mt6835_crc_checked(void);
+
+// ---------- whichever motor + head encoder is fitted (motor.c) ----------
+// The motor is found by asking (brushless DDT first, then the MKS stepper),
+// at boot and again while idle if nothing answered. The head angle comes
+// from the MT6835 if it answers, else from the motor's own encoder.
+typedef enum { MOTOR_NONE = 0, MOTOR_MKS, MOTOR_DDT } motor_kind_t;
+typedef enum { HEADENC_NONE = 0, HEADENC_MKS, HEADENC_DDT, HEADENC_MT6835 } headenc_kind_t;
+esp_err_t motor_init(void);
+motor_kind_t motor_probe(void);
+motor_kind_t motor_kind(void);
+const char *motor_name(void);              // brushless / stepper / none
+int motor_microstep(void);                 // MKS only, else 0
+void motor_forget_microstep(void);         // MKS settings changed: read again
+int motor_temp_c(void);                    // DDT winding temperature, -1 unknown
+uint8_t motor_fault_bits(void);            // DDT fault byte, 0 = fine
+const char *motor_fault_text(uint8_t bits, char *out, size_t n);
+int motor_rpm_now(void);                   // DDT speed feedback
+esp_err_t motor_check(bool *stalled);      // answering? stalled/faulted?
+const char *motor_rpm_check(float rpm, char *why, size_t n);   // NULL = this RPM works
+esp_err_t motor_start(float rpm, uint8_t dir, uint8_t acc);
+esp_err_t motor_poll(bool log_it);         // during a scan: keep it running, log REC_MOTOR
+esp_err_t motor_stop(uint8_t acc);
+esp_err_t motor_stopped(bool *stopped);
+esp_err_t motor_set_free(bool free);
+esp_err_t motor_release_stall(void);
+esp_err_t motor_own_deg(double *deg);      // motor's own encoder, for the cross-check only
+void motor_heartbeat_off(void);
+void motor_emergency_stop(void);
+bool headenc_probe(void);                  // looks for the MT6835 again
+headenc_kind_t headenc_kind(void);
+const char *headenc_name(void);            // mt6835 / mks / motor / none
+uint32_t headenc_cpr(void);                // counts per head turn
+// Running count (never wraps), its time, the read's length, status flags
+// (MT6835_ST_* for the MT6835, else 0).
+esp_err_t headenc_read(int64_t *counts, uint32_t *dur_us, int64_t *t_us, uint8_t *flags);
+uint8_t headenc_status(void);
+int headenc_cal_state(void);               // MT6835_CAL_*, -1 unknown / no MT6835
+void headenc_refresh_cal_state(void);
+
 // ---------- VLP-16 receive over Ethernet (vlp_rx.c) ----------
 esp_err_t vlp_rx_init(void);
 uint32_t vlp_rx_packets_per_s(void);
@@ -112,6 +169,7 @@ bool puck_reachable(void);
 #define REC_HEADER  3
 #define REC_FOOTER  4
 #define REC_BATTERY 5
+#define REC_MOTOR   6   // DDT motor feedback, see RAW_FORMAT.md
 
 #define EV_MOTOR_START     1
 #define EV_SPEED_REACHED   2

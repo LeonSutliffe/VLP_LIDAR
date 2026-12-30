@@ -1,6 +1,8 @@
 // Scan state machine: pre-checks, constant-speed 360° rotation for the set
-// duration, 100 Hz encoder logging, stop, completeness check.
-// Everything that talks to the motor runs in this one task.
+// duration, 100 Hz head-angle logging, stop, completeness check.
+// Everything that talks to the motor or the head encoder runs in this one
+// task. The motor and encoder behind it (brushless DDT + MT6835, or the old
+// MKS stepper) are hidden in motor.c.
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +16,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mks_frame.h"
+#include "mt6835_frame.h"
 #include "sdkconfig.h"
 #include "vlp_head.h"
 
@@ -28,7 +31,7 @@ static const char *TAG = "scan";
 #define POST_ROLL_US 300000LL
 #define PRE_ROLL_US 300000LL
 #define MAX_CONSECUTIVE_ERRORS 20
-#define HEARTBEAT_MS 1000
+#define MOTOR_POLL_DIV 5                  // brushless: speed re-sent + logged every 5th encoder read (20 Hz)
 #define PUCK_WAKE_TIMEOUT_US 40000000LL   // puck_wake() itself gives up after 30 s
 #define MOTOR_SETTLE_MS 300               // after switching the motor back on
 #define CALIBRATION_FILE "/sdcard/vlp_calibration.json"   // written by the PC app or the phone page
@@ -36,7 +39,6 @@ static const char *TAG = "scan";
 static QueueHandle_t s_cmds;
 static SemaphoreHandle_t s_lock;
 static scan_status_t s_st;
-static int s_microstep = 0;
 static cJSON *s_mount;      // contents of CALIBRATION_FILE, copied into each header
 static char s_cal_dir[112]; // last calibration scan since boot (phone download)
 static uint32_t s_cal_packets;
@@ -50,6 +52,7 @@ static char s_drv_msg[160];
 // Head motor switched off between scans (setting motor_free), so the head
 // turns by hand and the motor doesn't hum.
 static bool s_motor_free;
+static uint32_t s_idle_misses;   // motor reads missed in a row while idle
 bool scan_motor_free(void) { return s_motor_free; }
 
 // Switch the motor back on before anything moves it. A stall flag that the
@@ -57,14 +60,110 @@ bool scan_motor_free(void) { return s_motor_free; }
 static esp_err_t motor_hold(void)
 {
     if (!s_motor_free) return ESP_OK;
-    esp_err_t err = mks_set_enable(true);
+    esp_err_t err = motor_set_free(false);
     if (err != ESP_OK) return err;
     s_motor_free = false;
     vTaskDelay(pdMS_TO_TICKS(MOTOR_SETTLE_MS));
     bool stalled = false;
-    if (mks_read_stall(&stalled) == ESP_OK && stalled) mks_release_stall();
+    if (motor_check(&stalled) == ESP_OK && stalled) motor_release_stall();
     ESP_LOGI(TAG, "motor holding again");
     return ESP_OK;
+}
+
+// Cross-check of the MT6835 against the motor's own encoder. Only a check:
+// the point cloud uses the MT6835 alone. Both are zeroed at the scan start;
+// the motor encoder's direction relative to the MT6835 is learned from the
+// first 10° of turn. The motor encoder has its own error that repeats each
+// turn (a degree or two), so only these are flagged, each once per scan,
+// as warnings (the scan carries on):
+//   - the two drift apart by more than XC_GAP_DEG,
+//   - the gap jumps by more than XC_JUMP_DEG between two checks (50 ms),
+//   - one stops while the other still turns (over 1 s).
+#define XC_GAP_DEG 5.0
+#define XC_JUMP_DEG 2.0
+#define XC_STILL_DEG 0.05
+#define XC_MOVED_DEG 1.0
+static struct {
+    bool on, have0;
+    double m0;                 // motor degrees at the start
+    int sign;                  // motor direction vs MT6835, 0 = not learned yet
+    double m, e;               // latest turn since start: motor, MT6835
+    double gap, max_gap;
+    int64_t t_win;             // 1 s still-check window
+    double m_win, e_win;
+    bool warned_gap, warned_jump, warned_enc_still, warned_motor_still;
+} xc;
+
+static void xc_warn(bool *once, const char *text)
+{
+    if (*once) return;
+    *once = true;
+    ESP_LOGW(TAG, "cross-check: %s", text);
+    rawlog_event(esp_timer_get_time(), EV_WARNING, text);
+}
+
+static void xc_reset(void)
+{
+    memset(&xc, 0, sizeof(xc));
+    xc.on = headenc_kind() == HEADENC_MT6835 && motor_kind() != MOTOR_NONE;
+}
+
+static void xc_tick(int64_t now, double enc_deg)
+{
+    if (!xc.on) return;
+    double md;
+    if (motor_own_deg(&md) != ESP_OK) return;
+    if (!xc.have0) {
+        xc.have0 = true;
+        xc.m0 = md;
+        xc.t_win = now;
+        return;
+    }
+    double dm = md - xc.m0;
+    if (!xc.sign && fabs(enc_deg) > 10.0) xc.sign = (dm * enc_deg > 0) ? 1 : -1;
+    xc.m = xc.sign ? xc.sign * dm : fabs(dm);
+    xc.e = enc_deg;
+    if (xc.sign) {
+        double gap = xc.m - xc.e;
+        char t[96];
+        if (fabs(gap - xc.gap) > XC_JUMP_DEG && xc.gap != 0) {
+            snprintf(t, sizeof(t), "motor and head encoder jumped apart by %.1f deg", gap - xc.gap);
+            xc_warn(&xc.warned_jump, t);
+        }
+        xc.gap = gap;
+        if (fabs(gap) > xc.max_gap) xc.max_gap = fabs(gap);
+        if (fabs(gap) > XC_GAP_DEG) {
+            snprintf(t, sizeof(t), "motor and head encoder disagree by %.1f deg", gap);
+            xc_warn(&xc.warned_gap, t);
+        }
+    }
+    if (now - xc.t_win >= 1000000) {
+        double em = fabs(xc.e - xc.e_win), mm = fabs(xc.m - xc.m_win);
+        if (em < XC_STILL_DEG && mm > XC_MOVED_DEG) xc_warn(&xc.warned_enc_still, "head encoder stood still while the motor turned");
+        if (mm < XC_STILL_DEG && em > XC_MOVED_DEG) xc_warn(&xc.warned_motor_still, "motor encoder stood still while the head turned");
+        xc.t_win = now;
+        xc.e_win = xc.e;
+        xc.m_win = xc.m;
+    }
+}
+
+static void add_reason(cJSON *arr, const char *r);
+static void xc_footer(cJSON *j, cJSON *reasons, const char **result)
+{
+    if (!xc.on || !xc.have0) return;
+    cJSON *x = cJSON_AddObjectToObject(j, "encoder_check");
+    cJSON_AddNumberToObject(x, "motor_turn_deg", round(xc.m * 100) / 100);
+    cJSON_AddNumberToObject(x, "encoder_turn_deg", round(xc.e * 100) / 100);
+    cJSON_AddNumberToObject(x, "max_gap_deg", round(xc.max_gap * 100) / 100);
+    // A ratio far from 1 means the motor's angle scale is not what we think.
+    if (fabs(xc.e) > 90) cJSON_AddNumberToObject(x, "ratio", round(xc.m / xc.e * 10000) / 10000);
+    bool any = xc.warned_gap || xc.warned_jump || xc.warned_enc_still || xc.warned_motor_still;
+    if (any) {
+        if (strcmp(*result, "fail")) *result = "warn";
+        add_reason(reasons, xc.warned_enc_still ? "head encoder stood still while the motor turned"
+                            : xc.warned_motor_still ? "motor encoder stood still while the head turned"
+                            : "motor and head encoder disagree (see encoder_check)");
+    }
 }
 
 // Per-scan bookkeeping.
@@ -76,7 +175,9 @@ static struct {
     uint32_t duration_s;
     int64_t t_start, t_motion, t_stop_req, t_stopped;
     int64_t start_counts, last_counts, min_counts, max_counts;
-    uint32_t enc_samples, enc_errors, consecutive_errors;
+    uint32_t enc_samples, enc_errors, consecutive_errors, enc_weak, motor_errors;
+    headenc_kind_t enc_kind;    // encoder this scan logs with
+    bool enc_self_cal;
     bool user_stop;
     int64_t t_wait;            // waiting for the puck to spin up since (0 = not waiting)
     char fault[96];
@@ -187,7 +288,32 @@ bool scan_calibration_stale(void)
     return now && now - c.last_cal_epoch_s > STALE_SECONDS;
 }
 
-static float counts_to_deg(int64_t c) { return (float)c * 360.0f / MKS_COUNTS_PER_REV; }
+static float counts_to_deg(int64_t c) { return (float)((double)c * 360.0 / headenc_cpr()); }
+
+// Why the head encoder can't be used for a scan, or NULL.
+static const char *encoder_problem(void)
+{
+    if (headenc_kind() != HEADENC_MT6835 && CONFIG_VLP_ENC_CS_GPIO >= 0) headenc_probe();
+    if (headenc_kind() == HEADENC_NONE) return "No head encoder";
+    if (headenc_kind() == HEADENC_MT6835) {
+        int64_t c;
+        uint8_t f = 0;
+        if (headenc_read(&c, NULL, NULL, &f) != ESP_OK) return "Head encoder (MT6835) not answering";
+        if (f & MT6835_ST_WEAK_FIELD) return "Encoder magnet too weak (check the magnet gap, 1-3 mm)";
+        if (f & MT6835_ST_UNDERVOLT) return "Encoder supply too low (needs 3.3 V)";
+    }
+    return NULL;
+}
+
+// "Motor stalled: ..." / "Motor fault: too hot ..." for the phone.
+static const char *stall_text(void)
+{
+    static char t[80];
+    if (motor_kind() != MOTOR_DDT) return "Motor stalled: release stall first";
+    char f[48];
+    snprintf(t, sizeof(t), "Motor fault: %s (it clears itself after about 5 s)", motor_fault_text(motor_fault_bits(), f, sizeof(f)));
+    return t;
+}
 
 // Why a scan can't start right now, or NULL.
 static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
@@ -204,21 +330,20 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
     }
     uint64_t need = (uint64_t)duration_s * 2000000ULL + 50000000ULL;   // ~2 MB/s worst case
     if (rawlog_sd_free_bytes() < need) return "SD card is full";
-    // No version read (0x40) here: Leon's SERVO42D never answers it, while
-    // config (0x47), stall (0x3E) and position (0x31) all work. The stall
-    // read below is the "driver is there" check.
-    if (!s_microstep && mks_read_microstep(&s_microstep) != ESP_OK)
-        return "Motor driver not answering (settings read)";
+    // No MKS version read (0x40) here: Leon's SERVO42D never answers it,
+    // while config (0x47), stall (0x3E) and position (0x31) all work. The
+    // stall/fault read below is the "motor is there" check.
+    if (motor_kind() == MOTOR_NONE && motor_probe() == MOTOR_NONE) return "Motor not answering";
     bool stalled = false;
-    if (mks_read_stall(&stalled) != ESP_OK) return "Motor driver not answering (stall read)";
+    if (motor_check(&stalled) != ESP_OK) return "Motor not answering (status read)";
     if (stalled) {
         *stalled_out = true;
-        return "Motor stalled: release stall first";
+        return stall_text();
     }
-    if (mks_rpm_to_wire(rpm, s_microstep) < 0) {
-        snprintf(why, sizeof(why), "RPM %.2f not possible at microstep %d", rpm, s_microstep);
-        return why;
-    }
+    const char *bad_rpm = motor_rpm_check(rpm, why, sizeof(why));
+    if (bad_rpm) return bad_rpm;
+    const char *enc = encoder_problem();
+    if (enc) return enc;
     if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_REFUSE_MV) return "Battery too low";
     return NULL;
 }
@@ -270,9 +395,15 @@ static char *header_json(const char *name)
     cJSON_AddNumberToObject(j, "duration_s", sc.duration_s);
     cJSON_AddNumberToObject(j, "direction", sc.cfg.direction);
     cJSON_AddNumberToObject(j, "acc", sc.cfg.acc);
-    cJSON_AddNumberToObject(j, "encoder_counts_per_rev", MKS_COUNTS_PER_REV);
+    // Head angle: counts per head turn of whichever encoder logged it (the
+    // MT6835's direction setting is already applied, so the sign is always 1).
+    cJSON_AddNumberToObject(j, "encoder_counts_per_rev", headenc_cpr());
     cJSON_AddNumberToObject(j, "encoder_sign", 1);
-    cJSON_AddNumberToObject(j, "microstep", s_microstep);
+    cJSON_AddStringToObject(j, "encoder", headenc_name());   // mt6835 / mks / motor
+    cJSON_AddStringToObject(j, "motor", motor_name());       // brushless / stepper
+    if (headenc_kind() == HEADENC_MT6835) cJSON_AddNumberToObject(j, "encoder_self_calibrated", headenc_cal_state() == MT6835_CAL_OK);
+    if (motor_kind() == MOTOR_MKS) cJSON_AddNumberToObject(j, "microstep", motor_microstep());
+    if (motor_kind() == MOTOR_DDT) cJSON_AddNumberToObject(j, "motor_temp_c", motor_temp_c());
     cJSON_AddNumberToObject(j, "epoch_offset_us", (double)clock_epoch_offset_us());
     cJSON_AddNumberToObject(j, "start_counts", (double)sc.start_counts);
     cJSON_AddNumberToObject(j, "scans_since_calibration", sc.cfg.scans_since_cal);
@@ -368,6 +499,19 @@ static char *footer_json(const char **result_out)
         result = "fail";
         add_reason(reasons, "SD write error");
     }
+    if (sc.enc_kind == HEADENC_DDT) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "rough head angle (motor's own encoder, no MT6835)");
+    }
+    if (sc.enc_kind == HEADENC_MT6835 && !sc.enc_self_cal) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "head encoder not self-calibrated");
+    }
+    if (sc.enc_weak) {
+        if (strcmp(result, "fail")) result = "warn";
+        add_reason(reasons, "encoder magnet weak at times");
+    }
+    xc_footer(j, reasons, &result);
     if (sc.user_stop) add_reason(reasons, "stopped by user");
     cJSON_AddNumberToObject(j, "scan_number", sc.number);
     cJSON_AddStringToObject(j, "result", result);
@@ -386,6 +530,12 @@ static char *footer_json(const char **result_out)
     cJSON_AddNumberToObject(j, "files", st.parts);   // scan.pcap + scan_002.pcap ...
     cJSON_AddNumberToObject(j, "encoder_samples", sc.enc_samples);
     cJSON_AddNumberToObject(j, "encoder_errors", sc.enc_errors);
+    cJSON_AddStringToObject(j, "encoder", headenc_name());
+    if (sc.enc_weak) cJSON_AddNumberToObject(j, "encoder_weak_samples", sc.enc_weak);
+    if (motor_kind() == MOTOR_DDT) {
+        cJSON_AddNumberToObject(j, "motor_temp_c_end", motor_temp_c());
+        cJSON_AddNumberToObject(j, "motor_errors", ddt_error_count());
+    }
     cJSON_AddNumberToObject(j, "battery_mv_end", battery_mv());
     char *s = cJSON_PrintUnformatted(j);
     cJSON_Delete(j);
@@ -397,13 +547,15 @@ static void poll_encoder(bool log_it)
 {
     int64_t counts, t_mid;
     uint32_t rtt;
-    if (mks_read_cumulative(&counts, &rtt, &t_mid) != ESP_OK) {
+    uint8_t flags = 0;
+    if (headenc_read(&counts, &rtt, &t_mid, &flags) != ESP_OK) {
         sc.enc_errors++;
         sc.consecutive_errors++;
         return;
     }
     sc.consecutive_errors = 0;
     sc.enc_samples++;
+    if (flags & MT6835_ST_WEAK_FIELD) sc.enc_weak++;
     sc.last_counts = counts;
     if (counts < sc.min_counts) sc.min_counts = counts;
     if (counts > sc.max_counts) sc.max_counts = counts;
@@ -411,7 +563,7 @@ static void poll_encoder(bool log_it)
         uint8_t body[13];
         memcpy(body, &counts, 8);       // little-endian on the P4
         memcpy(body + 8, &rtt, 4);
-        body[12] = 0;
+        body[12] = flags;   // MT6835 status bits (0 for the motors' own encoders)
         rawlog_record(t_mid, REC_ENCODER, body, sizeof(body));
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -423,7 +575,7 @@ static void poll_encoder(bool log_it)
 static void finish_scan(void)
 {
     sc.t_stopped = esp_timer_get_time();
-    mks_set_heartbeat_ms(0);
+    motor_heartbeat_off();
     const char *result;
     char *footer = footer_json(&result);
     esp_err_t err = rawlog_stop(footer, 5000);
@@ -463,7 +615,7 @@ static void finish_scan(void)
 static void fault(const char *why)
 {
     ESP_LOGE(TAG, "fault: %s", why);
-    mks_stop_speed(0);
+    motor_emergency_stop();
     snprintf(sc.fault, sizeof(sc.fault), "%s", why);
     rawlog_event(esp_timer_get_time(), EV_FAULT, why);
     if (rawlog_active()) finish_scan();
@@ -510,8 +662,11 @@ static void begin_scan(bool calibration)
 // Second half of a start: the puck is sending data, everything else checked.
 static void open_scan(bool calibration)
 {
-    if (mks_read_cumulative(&sc.start_counts, NULL, NULL) != ESP_OK) {
-        set_state(SCAN_FAULT, "Motor driver not answering (position read)");
+    sc.enc_kind = headenc_kind();
+    xc_reset();
+    sc.enc_self_cal = headenc_cal_state() == MT6835_CAL_OK;
+    if (headenc_read(&sc.start_counts, NULL, NULL, NULL) != ESP_OK) {
+        set_state(SCAN_FAULT, "Head encoder not answering (position read)");
         return;
     }
     sc.min_counts = sc.max_counts = sc.last_counts = sc.start_counts;
@@ -573,16 +728,166 @@ static void start_countdown(void)
     xSemaphoreGive(s_lock);
 }
 
-static void run_encoder_calibration(void)
+// ---- encoder calibration ----
+// MKS stepper: the driver calibrates its own encoder (blocking, base
+// disconnected). MT6835: the head spins at CONFIG_VLP_ENC_CAL_RPM on its base,
+// CAL_EN goes high for more than 64 turns, the chip reports the result, and a
+// good result is copied into its EEPROM so it survives power-off. That one
+// runs as a state in the scan task (SCAN_ENCODER_CAL) so Stop still works.
+enum { EC_SPIN = 1, EC_CAL, EC_STOPPING };
+static struct {
+    int phase;
+    int64_t t_phase;
+    int64_t t_sec, c_sec;      // speed check: counts at the last whole second
+    int steady;                // seconds in a row at the right speed
+    int64_t c_cal;             // counts when CAL_EN went high
+    int result;                // MT6835_CAL_* once known
+    bool seen_running;         // the chip said "calibrating" at least once
+    char fail[80];
+} ec;
+
+static void run_mks_encoder_calibration(void)
 {
     set_state(SCAN_ENCODER_CAL, "Encoder calibration running (base disconnected!)");
     motor_hold();
-    mks_set_heartbeat_ms(0);
+    motor_heartbeat_off();
     uint8_t result = 0;
     esp_err_t err = mks_calibrate_encoder(120000, &result);
     if (err == ESP_OK && result == 1) set_state(SCAN_DONE, "Encoder calibration succeeded");
     else set_state(SCAN_FAULT, err == ESP_OK ? "Encoder calibration failed" : "Encoder calibration: no answer");
-    s_microstep = 0;
+    motor_forget_microstep();
+}
+
+static void start_mt6835_calibration(void)
+{
+    memset(&ec, 0, sizeof(ec));
+    if (CONFIG_VLP_ENC_CAL_EN_GPIO < 0) {
+        set_state(SCAN_FAULT, "Encoder CAL_EN pin not set in menuconfig");
+        return;
+    }
+    if (motor_hold() != ESP_OK) {
+        set_state(SCAN_FAULT, "Motor not answering (switching the motor on)");
+        return;
+    }
+    bool stalled;
+    if (motor_check(&stalled) != ESP_OK || stalled) {
+        set_state(SCAN_FAULT, stalled ? stall_text() : "Motor not answering");
+        return;
+    }
+    const float rpm = CONFIG_VLP_ENC_CAL_RPM;
+    if (mt6835_set_autocal_rpm(rpm) != ESP_OK) {
+        set_state(SCAN_FAULT, "Encoder: could not set the calibration speed band");
+        return;
+    }
+    vlp_settings_t c;
+    settings_get(&c);
+    if (motor_start(rpm, c.direction, c.acc) != ESP_OK) {
+        set_state(SCAN_FAULT, "Motor did not accept the start command");
+        return;
+    }
+    memset(&sc, 0, sizeof(sc));
+    headenc_read(&sc.start_counts, NULL, NULL, NULL);
+    sc.min_counts = sc.max_counts = sc.last_counts = sc.start_counts;
+    ec.phase = EC_SPIN;
+    ec.t_phase = ec.t_sec = esp_timer_get_time();
+    ec.c_sec = sc.start_counts;
+    set_state(SCAN_ENCODER_CAL, "Encoder calibration: spinning up");
+}
+
+static void end_mt6835_calibration(int result, const char *fail)
+{
+    mt6835_cal_enable(false);
+    motor_stop(0);
+    ec.result = result;
+    snprintf(ec.fail, sizeof(ec.fail), "%s", fail ? fail : "");
+    ec.phase = EC_STOPPING;
+    ec.t_phase = esp_timer_get_time();
+    set_state(SCAN_ENCODER_CAL, "Encoder calibration: stopping");
+}
+
+static void encoder_calibration_tick(uint32_t tick, int64_t now)
+{
+    if (!ec.phase) return;   // MKS calibration ran in one go
+    poll_encoder(false);
+    if (ec.phase != EC_STOPPING && sc.consecutive_errors >= MAX_CONSECUTIVE_ERRORS) {
+        end_mt6835_calibration(MT6835_CAL_FAILED, "Lost contact with the head encoder");
+        return;
+    }
+    if (tick % 5 == 0 && motor_poll(false) == ESP_OK && motor_fault_bits() && ec.phase != EC_STOPPING) {
+        end_mt6835_calibration(MT6835_CAL_FAILED, stall_text());
+        return;
+    }
+    const float rpm = CONFIG_VLP_ENC_CAL_RPM;
+    const double cpr = headenc_cpr();
+    switch (ec.phase) {
+    case EC_SPIN:
+        // Steady speed first: within 5 % of the target for 2 s in a row.
+        if (now - ec.t_sec >= 1000000) {
+            double turns_per_min = fabs((double)(sc.last_counts - ec.c_sec)) / cpr * 60e6 / (double)(now - ec.t_sec);
+            ec.steady = fabs(turns_per_min - rpm) < rpm * 0.05 ? ec.steady + 1 : 0;
+            ec.t_sec = now;
+            ec.c_sec = sc.last_counts;
+            if (ec.steady >= 2) {
+                mt6835_cal_enable(true);
+                ec.c_cal = sc.last_counts;
+                ec.phase = EC_CAL;
+                ec.t_phase = now;
+                set_state(SCAN_ENCODER_CAL, "Encoder calibration: calibrating");
+            } else if (now - ec.t_phase > 20000000LL) {
+                char m[80];
+                snprintf(m, sizeof(m), "Head did not reach a steady %.0f RPM (%.1f)", rpm, turns_per_min);
+                end_mt6835_calibration(MT6835_CAL_FAILED, m);
+            }
+        }
+        break;
+    case EC_CAL: {
+        double turns = fabs((double)(sc.last_counts - ec.c_cal)) / cpr;
+        float need_s = 64.0f * 60.0f / rpm;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_st.progress = (float)(turns / 64.0) > 1 ? 1 : (float)(turns / 64.0);
+        xSemaphoreGive(s_lock);
+        if (tick % 50) break;
+        int cs = mt6835_cal_state();
+        char m[96];
+        snprintf(m, sizeof(m), "Encoder calibration: %.0f of 64+ turns", turns);
+        set_state(SCAN_ENCODER_CAL, m);
+        if (cs == MT6835_CAL_RUNNING) ec.seen_running = true;
+        // An old result can still read "ok" until the new run starts, so it only
+        // counts once the chip has been seen calibrating, or well past 64 turns.
+        if (cs == MT6835_CAL_OK && turns >= 64 && (ec.seen_running || turns >= 72)) end_mt6835_calibration(MT6835_CAL_OK, NULL);
+        else if (cs == MT6835_CAL_FAILED) end_mt6835_calibration(MT6835_CAL_FAILED, "Encoder reported the calibration failed (uneven speed, or the magnet is off-centre)");
+        else if (now - ec.t_phase > (int64_t)((need_s + 60.0f) * 1e6f))
+            end_mt6835_calibration(MT6835_CAL_FAILED, cs < 0 ? "Encoder stopped answering" : "Encoder gave no calibration result");
+        break;
+    }
+    case EC_STOPPING: {
+        bool stopped = false;
+        if (tick % 10) break;
+        motor_stopped(&stopped);
+        if (!stopped && now - ec.t_phase < STOP_TIMEOUT_US) break;
+        motor_heartbeat_off();
+        ec.phase = 0;
+        if (ec.result != MT6835_CAL_OK) {
+            headenc_refresh_cal_state();
+            set_state(SCAN_FAULT, ec.fail[0] ? ec.fail : "Encoder calibration failed");
+            break;
+        }
+        // Keep it: copy the result into the chip's EEPROM.
+        esp_err_t err = mt6835_program_eeprom();
+        headenc_refresh_cal_state();
+        set_state(err == ESP_OK ? SCAN_DONE : SCAN_FAULT,
+                  err == ESP_OK ? "Encoder calibrated and saved. Switch the scanner off and on to check it stays calibrated."
+                                : "Encoder calibrated, but saving it in the chip failed (still used until power-off)");
+        break;
+    }
+    }
+}
+
+static void run_encoder_calibration(void)
+{
+    if (headenc_kind() == HEADENC_MT6835) start_mt6835_calibration();
+    else if (motor_kind() == MOTOR_MKS) run_mks_encoder_calibration();
+    else set_state(SCAN_FAULT, "Nothing to calibrate: no MT6835 encoder answering");
 }
 
 static void scan_task(void *arg)
@@ -627,11 +932,13 @@ static void scan_task(void *arg)
                     sc.user_stop = true;
                     rawlog_event(now, EV_USER_STOP, "stop pressed");
                     sc.duration_s = 0;   // RUNNING sees the time is up and stops
+                } else if (st == SCAN_ENCODER_CAL && ec.phase && ec.phase != EC_STOPPING) {
+                    end_mt6835_calibration(MT6835_CAL_FAILED, "Encoder calibration stopped by user");
                 }
                 break;
             case CMD_RELEASE_STALL:
                 if (!busy) {
-                    bool ok = mks_release_stall() == ESP_OK;
+                    bool ok = motor_release_stall() == ESP_OK;
                     xSemaphoreTake(s_lock, portMAX_DELAY);
                     s_st.stalled = !ok;
                     xSemaphoreGive(s_lock);
@@ -649,6 +956,9 @@ static void scan_task(void *arg)
                 if (busy) {
                     s_drv_err = ESP_ERR_INVALID_STATE;
                     snprintf(s_drv_msg, sizeof(s_drv_msg), "Not while scanning");
+                } else if (motor_kind() != MOTOR_MKS) {
+                    s_drv_err = ESP_ERR_NOT_SUPPORTED;
+                    snprintf(s_drv_msg, sizeof(s_drv_msg), motor_kind() == MOTOR_DDT ? "The brushless motor has no driver settings" : "Motor not answering");
                 } else {
                     mks_config_t cur;
                     s_drv_err = mks_read_config(&cur);
@@ -658,7 +968,7 @@ static void scan_task(void *arg)
                         s_drv_cfg = cur;
                     } else {
                         s_drv_err = mks_write_config(&s_drv_cfg, &cur, s_drv_msg, sizeof(s_drv_msg));
-                        s_microstep = 0;   // re-read before the next scan
+                        motor_forget_microstep();   // re-read before the next scan
                         if (mks_read_config(&cur) == ESP_OK) s_drv_cfg = cur;
                     }
                 }
@@ -703,12 +1013,13 @@ static void scan_task(void *arg)
                 xSemaphoreGive(s_lock);
             }
             break;
+        case SCAN_ENCODER_CAL:
+            encoder_calibration_tick(tick, now);
+            break;
         case SCAN_SPINUP:
             poll_encoder(true);
             if (now - sc.t_start >= PRE_ROLL_US) {
-                int wire = mks_rpm_to_wire(sc.rpm, s_microstep);
-                mks_set_heartbeat_ms(HEARTBEAT_MS);
-                if (mks_run_speed(sc.cfg.direction, (uint16_t)wire, sc.cfg.acc) != ESP_OK) {
+                if (motor_start(sc.rpm, sc.cfg.direction, sc.cfg.acc) != ESP_OK) {
                     fault("Motor did not accept the start command");
                     break;
                 }
@@ -720,16 +1031,35 @@ static void scan_task(void *arg)
         case SCAN_RUNNING:
             poll_encoder(true);
             if (sc.consecutive_errors >= MAX_CONSECUTIVE_ERRORS) {
-                fault("Lost contact with the motor driver");
+                fault(headenc_kind() == HEADENC_MT6835 ? "Lost contact with the head encoder" : "Lost contact with the motor driver");
                 break;
             }
-            if (tick % 50 == 0) {
-                bool stalled = false;
-                if (mks_read_stall(&stalled) == ESP_OK && stalled) {
+            // Brushless: re-send the speed (it has no heartbeat) and log what it says.
+            if (tick % MOTOR_POLL_DIV == 0) {
+                if (motor_poll(true) != ESP_OK) {
+                    if (++sc.motor_errors >= MAX_CONSECUTIVE_ERRORS / 2) {
+                        fault("Lost contact with the motor");
+                        break;
+                    }
+                } else {
+                    sc.motor_errors = 0;
+                    xc_tick(now, counts_to_deg(sc.last_counts - sc.start_counts));
+                }
+                if (motor_fault_bits()) {
                     xSemaphoreTake(s_lock, portMAX_DELAY);
                     s_st.stalled = true;
                     xSemaphoreGive(s_lock);
-                    fault("Motor stalled");
+                    fault(stall_text());
+                    break;
+                }
+            }
+            if (tick % 50 == 0) {
+                bool stalled = false;
+                if (motor_check(&stalled) == ESP_OK && stalled) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    s_st.stalled = true;
+                    xSemaphoreGive(s_lock);
+                    fault(motor_kind() == MOTOR_DDT ? stall_text() : "Motor stalled");
                     break;
                 }
             }
@@ -750,7 +1080,7 @@ static void scan_task(void *arg)
                 xSemaphoreGive(s_lock);
             }
             if (now - sc.t_motion >= (int64_t)sc.duration_s * 1000000LL) {
-                mks_stop_speed(sc.cfg.acc);
+                motor_stop(sc.cfg.acc);
                 sc.t_stop_req = esp_timer_get_time();
                 rawlog_event(sc.t_stop_req, EV_STOP_REQUESTED, NULL);
                 set_state(SCAN_SPINDOWN, "Stopping");
@@ -758,9 +1088,10 @@ static void scan_task(void *arg)
             break;
         case SCAN_SPINDOWN: {
             poll_encoder(true);
+            if (tick % MOTOR_POLL_DIV == 0) motor_poll(true);
             if (!sc.t_stopped && tick % 10 == 0) {
-                uint8_t ms = 0;
-                if ((mks_read_motor_status(&ms) == ESP_OK && ms == 1) || now - sc.t_stop_req > STOP_TIMEOUT_US) {
+                bool stopped = false;
+                if ((motor_stopped(&stopped) == ESP_OK && stopped) || now - sc.t_stop_req > STOP_TIMEOUT_US) {
                     sc.t_stopped = now;
                     rawlog_event(now, EV_MOTOR_STOPPED, NULL);
                 }
@@ -784,19 +1115,28 @@ static void scan_task(void *arg)
         case SCAN_IDLE:
             if (tick % 50 == 0) {
                 // 2 Hz: angle for the phone + "would a scan start?" for the indicator.
+                // Nothing answered yet (or it went away): ask again every 2 s,
+                // the MT6835 every 5 s, so parts plugged in later are found.
+                if (motor_kind() == MOTOR_NONE && tick % 200 == 0) motor_probe();
+                if (headenc_kind() != HEADENC_MT6835 && CONFIG_VLP_ENC_CS_GPIO >= 0 && tick % 500 == 0) headenc_probe();
                 poll_encoder(false);
                 bool stalled = false;
-                if (mks_read_stall(&stalled) != ESP_OK) {
-                    xSemaphoreTake(s_lock, portMAX_DELAY);
-                    s_st.mks_ok = false;
-                    xSemaphoreGive(s_lock);
+                bool answered = motor_check(&stalled) == ESP_OK;
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_st.mks_ok = answered;
+                xSemaphoreGive(s_lock);
+                if (!answered && motor_kind() != MOTOR_NONE && ++s_idle_misses >= 10) {
+                    motor_probe();   // ten misses in a row (5 s): find out what is there now
+                    s_idle_misses = 0;
+                } else if (answered) {
+                    s_idle_misses = 0;
                 }
                 // Between scans: motor off so the head turns freely (not
                 // after a stall, so it stays visible until released).
                 vlp_settings_t c;
                 settings_get(&c);
                 if (st == SCAN_IDLE && c.motor_free && !s_motor_free && !stalled && s_st.mks_ok && !s_hold) {
-                    if (mks_set_enable(false) == ESP_OK) {
+                    if (motor_set_free(true) == ESP_OK) {
                         s_motor_free = true;
                         ESP_LOGI(TAG, "motor off between scans (head turns freely)");
                     }
@@ -811,8 +1151,10 @@ static void scan_task(void *arg)
                 // A resting puck sends nothing and is fine, unless it stopped answering too.
                 else if (puck_resting() && !puck_reachable()) why = "No contact with the VLP-16";
                 else if (!puck_resting() && vlp_rx_packets_per_s() < MIN_LIDAR_PPS) why = "No data from the VLP-16";
-                else if (!s_st.mks_ok) why = "Motor driver not answering";
-                else if (stalled) why = "Motor stalled";
+                else if (!s_st.mks_ok) why = "Motor not answering";
+                else if (stalled) why = motor_kind() == MOTOR_DDT ? stall_text() : "Motor stalled";
+                else if (headenc_kind() == HEADENC_NONE) why = "No head encoder";
+                else if (headenc_status() & MT6835_ST_WEAK_FIELD) why = "Encoder magnet too weak (check the magnet gap, 1-3 mm)";
                 else if (battery_present() && battery_mv() < CONFIG_VLP_BATTERY_REFUSE_MV) why = "Battery too low";
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 s_st.ready = why == NULL;
@@ -834,16 +1176,10 @@ esp_err_t scan_init(void)
     s_drv_done = xSemaphoreCreateBinary();
     s_st.state = SCAN_IDLE;
     snprintf(s_st.message, sizeof(s_st.message), "Ready");
-    esp_err_t err = mks_init();
+    esp_err_t err = motor_init();
     if (err != ESP_OK) return err;
-    if (mks_read_microstep(&s_microstep) == ESP_OK) {
-        ESP_LOGI(TAG, "MKS answering, microstep %d", s_microstep);
-        s_st.mks_ok = true;
-    } else {
-        ESP_LOGW(TAG, "MKS not answering yet");
-        s_microstep = 0;
-    }
-    mks_set_heartbeat_ms(0);
+    s_st.mks_ok = motor_kind() != MOTOR_NONE;
+    ESP_LOGI(TAG, "motor: %s, head encoder: %s", motor_name(), headenc_name());
     load_calibration_file();
     xTaskCreatePinnedToCore(scan_task, "scan", 6144, NULL, 18, NULL, 1);
     return ESP_OK;

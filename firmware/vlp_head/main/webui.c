@@ -342,7 +342,24 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "backup_offer", backup_offer());
     cJSON_AddNumberToObject(j, "sd_free_mb", (double)(rawlog_sd_free_bytes() / (1024 * 1024)));
     cJSON_AddNumberToObject(j, "sd_total_mb", (double)(rawlog_sd_total_bytes() / (1024 * 1024)));
-    cJSON_AddBoolToObject(j, "mks_ok", st.mks_ok);
+    cJSON_AddBoolToObject(j, "mks_ok", st.mks_ok);   // = a motor is answering (either kind)
+    // Which motor and head encoder were found, and how the encoder is doing.
+    cJSON_AddStringToObject(j, "motor", motor_name());          // brushless / stepper / none
+    cJSON_AddStringToObject(j, "encoder", headenc_name());      // mt6835 / mks / motor / none
+    {
+        static const char *CAL[] = {"none", "running", "failed", "ok"};
+        int cs = headenc_cal_state();
+        cJSON_AddStringToObject(j, "encoder_cal", cs >= 0 && cs <= 3 ? CAL[cs] : "");
+        uint8_t es = headenc_status();
+        cJSON_AddBoolToObject(j, "encoder_weak", es & 0x02);
+        cJSON_AddBoolToObject(j, "encoder_low_voltage", es & 0x04);
+        cJSON_AddBoolToObject(j, "encoder_crc", headenc_kind() != HEADENC_MT6835 || mt6835_crc_checked());
+        cJSON_AddBoolToObject(j, "encoder_wired", CONFIG_VLP_ENC_CS_GPIO >= 0);
+        cJSON_AddNumberToObject(j, "motor_temp_c", motor_temp_c());
+        char f[64];
+        cJSON_AddStringToObject(j, "motor_fault", motor_fault_text(motor_fault_bits(), f, sizeof(f)));
+        cJSON_AddNumberToObject(j, "encoder_cal_rpm", CONFIG_VLP_ENC_CAL_RPM);
+    }
     cJSON_AddBoolToObject(j, "calibration_scan", st.calibration_scan);
     cJSON_AddBoolToObject(j, "lidar_link", vlp_rx_link_up());
     cJSON_AddBoolToObject(j, "clock_set", clock_epoch_s() != 0);
@@ -459,9 +476,12 @@ static esp_err_t h_driver_get(httpd_req_t *r)
         cJSON_AddBoolToObject(j, "interpolation", m.interpolation);
         cJSON_AddBoolToObject(j, "overcurrent", m.overcurrent);
     } else {
-        cJSON_AddStringToObject(j, "message", err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Motor driver not answering");
+        cJSON_AddStringToObject(j, "message", err == ESP_ERR_INVALID_STATE ? "Not while scanning"
+                                              : err == ESP_ERR_NOT_SUPPORTED ? "The brushless motor has no driver settings (direction is still used)"
+                                              : "Motor driver not answering");
     }
     cJSON_AddNumberToObject(j, "max_current_ma", MKS_MAX_CURRENT_MA);
+    cJSON_AddStringToObject(j, "motor", motor_name());
     cJSON_AddNumberToObject(j, "direction", c.direction);
     cJSON_AddNumberToObject(j, "acc", c.acc);
     return send_json(r, j);
@@ -480,7 +500,13 @@ static esp_err_t h_driver_post(httpd_req_t *r)
     settings_set(&c);
     // Driver-side settings (kept in the MKS).
     mks_config_t m;
-    if (scan_driver_read(&m) != ESP_OK) {
+    esp_err_t rerr = scan_driver_read(&m);
+    if (rerr == ESP_ERR_NOT_SUPPORTED) {
+        cJSON_Delete(j);
+        backup_auto(false);
+        return ok(r, ESP_OK, "Direction saved (the brushless motor has no other driver settings)");
+    }
+    if (rerr != ESP_OK) {
         cJSON_Delete(j);
         return ok(r, ESP_FAIL, "Motor driver not answering (or scanning)");
     }
@@ -541,9 +567,12 @@ static esp_err_t h_cmd(httpd_req_t *r)
     scan_cmd_t cmd = (scan_cmd_t)(intptr_t)r->user_ctx;
     if (cmd == CMD_ENCODER_CALIBRATION) {
         cJSON *j = read_body(r);
-        bool confirmed = j && cJSON_IsTrue(cJSON_GetObjectItem(j, "base_disconnected"));
+        // Stepper: the base must be disconnected. MT6835: the head spins on its
+        // own for about 2 minutes. Either way the page asks first.
+        bool confirmed = j && (cJSON_IsTrue(cJSON_GetObjectItem(j, "base_disconnected")) ||
+                               cJSON_IsTrue(cJSON_GetObjectItem(j, "confirmed")));
         cJSON_Delete(j);
-        if (!confirmed) return ok(r, ESP_ERR_INVALID_ARG, "Confirm the base is disconnected first");
+        if (!confirmed) return ok(r, ESP_ERR_INVALID_ARG, "Confirm first");
     }
     return ok(r, scan_command(cmd), NULL);
 }

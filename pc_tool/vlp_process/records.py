@@ -14,6 +14,7 @@ EVENT = 2
 HEADER = 3
 FOOTER = 4
 BATTERY = 5
+MOTOR = 6       # brushless motor feedback (current, rpm, angle, fault, mode, setpoint)
 
 EV_MOTOR_START = 1
 EV_SPEED_REACHED = 2
@@ -56,4 +57,8 @@ def parse(payload: bytes):
         return rtype, (code, body[2:].decode("utf-8", "replace"))
     if rtype == BATTERY:
         return rtype, struct.unpack("<I", body[:4])[0]
+    if rtype == MOTOR and len(body) >= 10:
+        current, rpm, angle, fault, mode, setpoint = struct.unpack("<hhHBBh", body[:10])
+        return rtype, {"current_raw": current, "rpm": rpm, "angle_raw": angle,
+                       "fault": fault, "mode": mode, "setpoint": setpoint}
     return rtype, body

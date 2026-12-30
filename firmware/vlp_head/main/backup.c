@@ -263,7 +263,10 @@ esp_err_t backup_restore(char *msg, size_t msg_len, bool *restart)
     cJSON *dj = cJSON_GetObjectItem(j, "driver");
     mks_config_t m;
     if (cJSON_IsObject(dj)) {
-        if (scan_driver_read(&m) != ESP_OK) {
+        esp_err_t rerr = scan_driver_read(&m);
+        if (rerr == ESP_ERR_NOT_SUPPORTED) {
+            drv_note = "";   // brushless motor: the stepper driver's saved settings don't apply
+        } else if (rerr != ESP_OK) {
             drv_note = " Motor driver not answering: its settings were not restored.";
         } else {
             mks_config_t want = m;
