@@ -338,6 +338,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(j, "home_wifi_state", s_sta_state);
     cJSON_AddStringToObject(j, "project", c.project);
     cJSON_AddStringToObject(j, "scan_name", c.scan_name);
+    cJSON_AddStringToObject(j, "note", c.note);
     cJSON_AddNumberToObject(j, "rpm", c.rpm);
     cJSON_AddNumberToObject(j, "duration_s", c.duration_s);
     cJSON_AddStringToObject(j, "wifi_ssid", c.wifi_ssid);
@@ -356,17 +357,30 @@ static esp_err_t h_status(httpd_req_t *r)
 static void copy_str(cJSON *j, const char *k, char *dst, size_t n)
 {
     cJSON *v = cJSON_GetObjectItem(j, k);
-    if (cJSON_IsString(v)) snprintf(dst, n, "%s", v->valuestring);
+    if (!cJSON_IsString(v)) return;
+    snprintf(dst, n, "%s", v->valuestring);
+    // If the text was cut, don't leave half a UTF-8 character at the end.
+    size_t len = strlen(dst);
+    if (len == n - 1 && strlen(v->valuestring) > len) {
+        size_t i = len;
+        while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;   // continuation bytes
+        if (i > 0 && ((unsigned char)dst[i - 1] & 0x80)) {                  // lead byte of the cut character
+            unsigned char lead = (unsigned char)dst[i - 1];
+            size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+            if (len - (i - 1) < need) dst[i - 1] = 0;
+        }
+    }
 }
 
 static esp_err_t h_settings(httpd_req_t *r)
 {
-    cJSON *j = read_body(r);
+    cJSON *j = read_body_max(r, 1023);   // room for a long note in non-English text
     if (!j) return ok(r, ESP_ERR_INVALID_ARG, "bad request");
     vlp_settings_t c;
     settings_get(&c);
     copy_str(j, "project", c.project, sizeof(c.project));
     copy_str(j, "scan_name", c.scan_name, sizeof(c.scan_name));
+    copy_str(j, "note", c.note, sizeof(c.note));
     cJSON *v;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "rpm"))) c.rpm = (float)v->valuedouble;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "duration_s"))) c.duration_s = (uint32_t)v->valuedouble;

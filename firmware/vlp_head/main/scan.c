@@ -218,6 +218,8 @@ static char *header_json(const char *name)
     cJSON_AddStringToObject(j, "project", sc.cfg.project);
     cJSON_AddStringToObject(j, "scan_name", name);
     cJSON_AddBoolToObject(j, "calibration", sc.calibration);
+    // The note belongs to the next real scan, so a calibration scan leaves it out and keeps it.
+    if (!sc.calibration && sc.cfg.note[0]) cJSON_AddStringToObject(j, "note", sc.cfg.note);
     cJSON_AddNumberToObject(j, "rpm", sc.rpm);
     cJSON_AddNumberToObject(j, "duration_s", sc.duration_s);
     cJSON_AddNumberToObject(j, "direction", sc.cfg.direction);
@@ -324,6 +326,8 @@ static char *footer_json(const char **result_out)
     cJSON_AddStringToObject(j, "result", result);
     cJSON_AddItemToObject(j, "reasons", reasons);
     cJSON_AddBoolToObject(j, "calibration", sc.calibration);
+    // The note belongs to the next real scan, so a calibration scan leaves it out and keeps it.
+    if (!sc.calibration && sc.cfg.note[0]) cJSON_AddStringToObject(j, "note", sc.cfg.note);
     cJSON_AddNumberToObject(j, "degrees_turned", turned);
     cJSON_AddNumberToObject(j, "seconds", (sc.t_stopped - sc.t_start) / 1e6);
     cJSON_AddNumberToObject(j, "lidar_packets", st.lidar_packets);
@@ -385,7 +389,10 @@ static void finish_scan(void)
     // load_calibration_file), not when the calibration scan is taken.
     if (!sc.calibration) {
         c.scans_since_cal++;
-        c.scan_name[0] = 0;   // a typed name is used once
+        // A typed name and note are used once. One typed during the scan is for
+        // the next scan, so only clear what this scan used.
+        if (!strcmp(c.scan_name, sc.cfg.scan_name)) c.scan_name[0] = 0;
+        if (!strcmp(c.note, sc.cfg.note)) c.note[0] = 0;
     }
     settings_set(&c);
 

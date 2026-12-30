@@ -106,3 +106,16 @@ def test_find_scans_and_next_free(tmp_path):
     assert convert.next_free(str(f)) == str(f)
     f.write_text("1")
     assert convert.next_free(str(f)).endswith("x_2.pcd")
+
+
+def test_scan_note(tmp_path):
+    p = str(tmp_path / "scan.pcap")
+    sim.generate(p, duration_s=1.0, header_extra={"note": "kitchen,\n door open"})
+    assert convert.scan_note(p) == "kitchen, door open"
+    q = str(tmp_path / "b" / "scan.pcap")
+    os.makedirs(os.path.dirname(q))
+    sim.generate(q, duration_s=1.0)
+    assert convert.scan_note(q) == ""
+    with open(os.path.join(os.path.dirname(q), "scan.json"), "w") as f:
+        json.dump({"note": "from footer"}, f)
+    assert convert.scan_note(q) == "from footer"

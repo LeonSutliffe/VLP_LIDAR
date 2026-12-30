@@ -13,6 +13,7 @@
 typedef struct {
     char project[48];
     char scan_name[48];        // name for the next scan; cleared after use
+    char note[128];            // free text for the next scan's header; cleared after use
     float rpm;
     uint32_t duration_s;
     uint8_t direction;         // 0 or 1, MKS direction bit
