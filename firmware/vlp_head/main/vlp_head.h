@@ -120,6 +120,12 @@ uint64_t rawlog_sd_total_bytes(void);
 esp_err_t rawlog_sd_format(void);
 const char *rawlog_sd_state(void);          // ok | not_fat32 | none | formatting
 const char *rawlog_sd_format_result(void);  // last format's message, "" if none
+// Phone Settings -> SD card scan list. Both refuse (INVALID_STATE) while a
+// scan, format or card check is using the card; NOT_FOUND = no card / no
+// such scan; INVALID_ARG = not a "<project>/<scan>" name (scanpath.h).
+struct cJSON;
+esp_err_t rawlog_list_scans(struct cJSON *out);   // appends {path, bytes, time}
+esp_err_t rawlog_delete_scan(const char *rel);
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
 bool rawlog_active(void);

@@ -31,6 +31,9 @@
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center; padding:20px; }
   .modal .card { max-width:420px; }
   .warn { color:var(--warn); }
+  .scan { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid #2a2e36; font-size:14px; }
+  .scan span { flex:1; overflow-wrap:anywhere; } .scan small { color:var(--dim); display:block; }
+  .scan button { width:auto; margin:0; padding:6px 12px; font-size:13px; }
   #calres b { font-size:18px; }
   /* header: logo, battery icon, status light */
   header { display:flex; align-items:center; gap:14px; margin:6px 0 14px; position:relative; }
@@ -143,9 +146,10 @@
       <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
       <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveHotspot()">Save hotspot password</button>
-      <details id="sdfmt" style="margin-top:12px">
+      <details id="sdfmt" style="margin-top:12px" ontoggle="if (this.open) loadScans()">
         <summary>SD card</summary>
         <div id="sdinfo" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
+        <div id="scanlist" style="margin-top:8px"></div>
         <button class="stop" id="sdbtn" onclick="showFmt(true)">Format SD card...</button>
         <div id="sdmsg" style="font-size:13px;margin-top:6px"></div>
       </details>
@@ -189,6 +193,15 @@
   </div>
 </div>
 
+<div class="modal" id="delmodal">
+  <div class="card">
+    <div style="font-size:18px;font-weight:600" class="warn">Delete scan</div>
+    <p>Delete <b id="delname"></b> (<span id="delsize"></span>) from the SD card? This cannot be undone.</p>
+    <button class="stop" onclick="delScan()">Delete</button>
+    <button class="alt" onclick="showDel(null)">Cancel</button>
+  </div>
+</div>
+
 <div class="modal" id="fmtmodal">
   <div class="card">
     <div style="font-size:18px;font-weight:600" class="warn">Format SD card</div>
@@ -229,12 +242,51 @@ function sdStatus(s, busy) {
                              formatting: 'Formatting...',
                              none: 'No card found. If one is in, try pushing it in again, then format.'}[s.sd_state] || '';
   $('sdbtn').disabled = busy || s.sd_state === 'formatting';
+  const cardBusy = busy || s.sd_state !== 'ok';
+  if (cardBusy !== scansBusy) {
+    scansBusy = cardBusy;
+    if ($('sdfmt').open) loadScans();
+  }
   if (s.sd_state === 'not_fat32') $('sdfmt').open = true;
   if (sdFmtAsked && s.sd_state !== 'formatting' && s.sd_format_result) {
     sdFmtAsked = false;
     $('sdmsg').textContent = s.sd_format_result;
     $('sdmsg').style.color = s.sd_state === 'ok' ? 'var(--dim)' : '#f66';
   }
+}
+// Scan list (Settings -> SD card): newest first, each with a delete button.
+const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+let scans = [], delPath = null, scansBusy = false;
+async function loadScans() {
+  const box = $('scanlist');
+  let r;
+  try { r = await (await fetch('/api/scans')).json(); } catch (e) { r = {ok:false, message:'Could not reach the scanner'}; }
+  if (!r.ok) { box.style.color = 'var(--dim)'; box.style.fontSize = '13px'; box.textContent = r.message; return; }
+  scans = r.scans.sort((a, b) => b.time - a.time);
+  box.style.color = ''; box.style.fontSize = '';
+  box.innerHTML = scans.length ? '' : '<div style="color:var(--dim);font-size:13px">No scans on the card</div>';
+  scans.forEach((sc, i) => {
+    const row = document.createElement('div'); row.className = 'scan';
+    const t = sc.time > 1e9 ? new Date(sc.time * 1000).toLocaleString([], {dateStyle:'short', timeStyle:'short'}) : '';
+    row.innerHTML = '<span></span><button class="stop">Delete</button>';
+    row.querySelector('span').innerHTML = '<b></b><small></small>';
+    row.querySelector('b').textContent = sc.path;
+    row.querySelector('small').textContent = [fmtBytes(sc.bytes), t].filter(Boolean).join(' · ');
+    const btn = row.querySelector('button'); btn.disabled = scansBusy;
+    btn.onclick = () => showDel(i);
+    box.appendChild(row);
+  });
+}
+function showDel(i) {
+  delPath = i === null ? null : scans[i].path;
+  if (delPath) { $('delname').textContent = delPath; $('delsize').textContent = fmtBytes(scans[i].bytes); }
+  $('delmodal').style.display = delPath ? 'flex' : 'none';
+}
+async function delScan() {
+  const path = delPath; showDel(null);
+  const r = await post('scans/delete', {path, confirm:true});
+  $('sdmsg').textContent = r.message || ''; $('sdmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
+  loadScans(); refresh();
 }
 let retAsked = false;
 async function setReturns(mode) {
