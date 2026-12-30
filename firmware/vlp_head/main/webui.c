@@ -339,6 +339,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(j, "home_wifi_state", s_sta_state);
     cJSON_AddStringToObject(j, "project", c.project);
     cJSON_AddStringToObject(j, "scan_name", c.scan_name);
+    cJSON_AddStringToObject(j, "note", c.note);
     cJSON_AddNumberToObject(j, "rpm", c.rpm);
     cJSON_AddNumberToObject(j, "duration_s", c.duration_s);
     cJSON_AddStringToObject(j, "wifi_ssid", c.wifi_ssid);
@@ -357,17 +358,30 @@ static esp_err_t h_status(httpd_req_t *r)
 static void copy_str(cJSON *j, const char *k, char *dst, size_t n)
 {
     cJSON *v = cJSON_GetObjectItem(j, k);
-    if (cJSON_IsString(v)) snprintf(dst, n, "%s", v->valuestring);
+    if (!cJSON_IsString(v)) return;
+    snprintf(dst, n, "%s", v->valuestring);
+    // If the text was cut, don't leave half a UTF-8 character at the end.
+    size_t len = strlen(dst);
+    if (len == n - 1 && strlen(v->valuestring) > len) {
+        size_t i = len;
+        while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;   // continuation bytes
+        if (i > 0 && ((unsigned char)dst[i - 1] & 0x80)) {                  // lead byte of the cut character
+            unsigned char lead = (unsigned char)dst[i - 1];
+            size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+            if (len - (i - 1) < need) dst[i - 1] = 0;
+        }
+    }
 }
 
 static esp_err_t h_settings(httpd_req_t *r)
 {
-    cJSON *j = read_body(r);
+    cJSON *j = read_body_max(r, 1023);   // room for a long note in non-English text
     if (!j) return ok(r, ESP_ERR_INVALID_ARG, "bad request");
     vlp_settings_t c;
     settings_get(&c);
     copy_str(j, "project", c.project, sizeof(c.project));
     copy_str(j, "scan_name", c.scan_name, sizeof(c.scan_name));
+    copy_str(j, "note", c.note, sizeof(c.note));
     cJSON *v;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "rpm"))) c.rpm = (float)v->valuedouble;
     if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "duration_s"))) c.duration_s = (uint32_t)v->valuedouble;
@@ -523,6 +537,41 @@ static esp_err_t h_sd_format(httpd_req_t *r)
     esp_err_t err = rawlog_sd_format();
     return ok(r, err, err == ESP_OK ? "Formatting the SD card..."
                      : err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Could not start the format");
+}
+
+// GET /api/scans: Settings -> SD card scan list.
+// POST /api/scans/delete {"path":"<project>/<scan>","confirm":true}: deletes
+// that one scan folder (rawlog.c checks the name and that it is a real scan).
+static const char *card_msg(esp_err_t err)
+{
+    return err == ESP_ERR_INVALID_STATE ? "Not while scanning or formatting"
+         : err == ESP_ERR_NOT_FOUND ? "No SD card" : "Could not read the SD card";
+}
+
+static esp_err_t h_scans(httpd_req_t *r)
+{
+    cJSON *j = cJSON_CreateObject();
+    cJSON *list = cJSON_AddArrayToObject(j, "scans");
+    esp_err_t err = rawlog_list_scans(list);
+    cJSON_AddBoolToObject(j, "ok", err == ESP_OK);
+    if (err != ESP_OK) cJSON_AddStringToObject(j, "message", card_msg(err));
+    return send_json(r, j);
+}
+
+static esp_err_t h_scan_delete(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    cJSON *p = j ? cJSON_GetObjectItem(j, "path") : NULL;
+    bool confirmed = j && cJSON_IsTrue(cJSON_GetObjectItem(j, "confirm"));
+    char rel[100] = "";
+    if (cJSON_IsString(p)) snprintf(rel, sizeof(rel), "%s", p->valuestring);
+    cJSON_Delete(j);
+    if (!confirmed) return ok(r, ESP_ERR_INVALID_ARG, "Confirm the delete first");
+    esp_err_t err = rawlog_delete_scan(rel);
+    return ok(r, err, err == ESP_OK ? "Scan deleted"
+                     : err == ESP_ERR_INVALID_ARG ? "Not a scan name"
+                     : err == ESP_ERR_NOT_FOUND ? "That scan is not on the card"
+                     : err == ESP_ERR_INVALID_STATE ? card_msg(err) : "Could not delete all of it");
 }
 
 // POST /api/return_mode {"mode":"strongest"|"dual"|"last"}: Settings ->
@@ -711,7 +760,7 @@ esp_err_t webui_init(void)
     if (wifi_err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(wifi_err));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     // Sockets: the server's own two, the lidar's and the hotspot DNS take 4,
     // one spare. Phone sign-in checks open several connections at once, so
     // the oldest idle one is closed when they run out.
@@ -735,6 +784,8 @@ esp_err_t webui_init(void)
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
         {.uri = "/api/battery_calibrate", .method = HTTP_POST, .handler = h_battery_cal},
         {.uri = "/api/sd_format", .method = HTTP_POST, .handler = h_sd_format},
+        {.uri = "/api/scans", .method = HTTP_GET, .handler = h_scans},
+        {.uri = "/api/scans/delete", .method = HTTP_POST, .handler = h_scan_delete},
         {.uri = "/api/return_mode", .method = HTTP_POST, .handler = h_return_mode},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
