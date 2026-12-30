@@ -59,6 +59,7 @@ static char s_dir[112];
 static int64_t s_epoch_offset_us;
 static uint32_t s_dst_ip;
 static rawlog_stats_t s_stats;
+static volatile bool s_need_remount;   // an SD write/open failed: re-initialise the card before the next scan
 static char s_err_msg[96];   // first SD write failure of the current scan, for the phone
 static int64_t s_last_lidar_t;
 static SemaphoreHandle_t s_closed;
@@ -75,7 +76,7 @@ static portMUX_TYPE s_fmt_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool rawlog_sd_ok(void) { return s_sd_ok; }
 bool rawlog_active(void) { return s_active; }
-const char *rawlog_write_error_text(void) { return s_err_msg[0] ? s_err_msg : "SD card write failed"; }
+const char *rawlog_error_text(const char *fallback) { return s_err_msg[0] ? s_err_msg : fallback; }
 void rawlog_get_stats(rawlog_stats_t *out) { *out = s_stats; }
 
 uint64_t rawlog_sd_free_bytes(void)
@@ -298,6 +299,23 @@ static void wait_probe(void)
     for (int i = 0; i < 300 && s_probing; i++) vTaskDelay(pdMS_TO_TICKS(10));
 }
 
+// After a failed write the card may have reset (a supply dip when the motor
+// starts can do that) while FATFS still thinks it is mounted, so every later
+// mkdir/fopen fails too. Unmount and mount again to re-initialise it.
+static esp_err_t sd_remount(const char *why)
+{
+    ESP_LOGW(TAG, "re-initialising the SD card (%s)", why);
+    s_sd_ok = false;
+    if (s_card) esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+    s_card = NULL;
+    esp_err_t err = mount_sd();
+    s_sd_err = err;
+    s_sd_ok = err == ESP_OK;
+    s_need_remount = false;
+    ESP_LOGW(TAG, "SD re-initialise: %s", esp_err_to_name(err));
+    return err;
+}
+
 static void sd_watch_task(void *arg)
 {
     int misses = 0;
@@ -313,7 +331,10 @@ static void sd_watch_task(void *arg)
             continue;
         }
         bool changed = false;
-        if (s_sd_ok) {
+        if (s_sd_ok && s_need_remount) {
+            sd_remount("after a write error");
+            changed = true;
+        } else if (s_sd_ok) {
             if (sdmmc_get_status(s_card) == ESP_OK) {
                 misses = 0;
             } else if (++misses >= 2) {
@@ -338,6 +359,7 @@ static void sd_watch_task(void *arg)
                 sdmmc_card_print_info(stdout, s_card);
                 s_sd_err = ESP_OK;
                 s_sd_ok = true;
+                s_need_remount = false;
                 changed = true;
             } else if (!(err == ESP_FAIL && s_sd_err == ESP_FAIL)) {
                 // Something answered: full mount, with the slower fallbacks.
@@ -346,6 +368,7 @@ static void sd_watch_task(void *arg)
                 s_sd_err = err;
                 if (err == ESP_OK) {
                     s_sd_ok = true;
+                    s_need_remount = false;
                     changed = true;
                 }
             }
@@ -584,6 +607,7 @@ static void next_part(void)
     if (!s_file) {
         ESP_LOGE(TAG, "could not open part %u: %d", (unsigned)(s_stats.parts + 1), errno);
         s_stats.write_error = true;
+        s_need_remount = true;
         return;
     }
     s_stats.parts++;
@@ -654,6 +678,7 @@ static void write_item(const item_hdr_t *h, const uint8_t *payload)
                      (unsigned long long)(free_b >> 20));
         }
         s_stats.write_error = true;
+        s_need_remount = true;
     }
     if (esp_timer_get_time() - t0 > STALL_US) s_stats.sd_stalls++;
     s_stats.bytes += sizeof(hdr) + h->len;
@@ -722,6 +747,7 @@ static void writer_task(void *arg)
                 ESP_LOGE(TAG, "SD %s failed: errno %d (%s), %llu B into part %u", fe ? "flush" : "fsync", errno,
                          strerror(errno), (unsigned long long)s_part_bytes, (unsigned)s_stats.parts);
                 s_stats.write_error = true;
+                s_need_remount = true;
             }
             last_sync = now;
         }
@@ -777,6 +803,8 @@ esp_err_t rawlog_start(const char *project, const char *name, const char *header
     bool refuse = s_active || s_formatting || s_probing || s_deleting;
     taskEXIT_CRITICAL(&s_fmt_mux);
     if (refuse) return ESP_ERR_INVALID_STATE;
+    s_err_msg[0] = 0;
+    if (s_need_remount && sd_remount("before a scan") != ESP_OK) return ESP_FAIL;
     char p[48], n[48];
     sanitize(p, sizeof(p), project);
     sanitize(n, sizeof(n), name);
@@ -784,14 +812,23 @@ esp_err_t rawlog_start(const char *project, const char *name, const char *header
     mkdir(s_dir, 0777);
     snprintf(s_dir, sizeof(s_dir), MOUNT "/%s/%s", p, n);
     for (int i = 2; exists(s_dir) && i < 1000; i++) snprintf(s_dir, sizeof(s_dir), MOUNT "/%s/%s_%d", p, n, i);
-    if (mkdir(s_dir, 0777) != 0) {
-        ESP_LOGE(TAG, "mkdir %s failed: %d", s_dir, errno);
-        return ESP_FAIL;
+    int tries = 0;
+    for (;;) {
+        bool made = mkdir(s_dir, 0777) == 0;
+        int e = errno;
+        if (made) s_file = open_part(1);
+        if (made && s_file) break;
+        if (!made) ESP_LOGE(TAG, "mkdir %s failed: errno %d (%s)", s_dir, e, strerror(e));
+        else ESP_LOGE(TAG, "open %s/scan.pcap failed: errno %d (%s)", s_dir, errno, strerror(errno));
+        snprintf(s_err_msg, sizeof s_err_msg, "Could not create the scan file: errno %d (%s)", made ? errno : e,
+                 strerror(made ? errno : e));
+        if (++tries > 1 || sd_remount("could not create the scan folder") != ESP_OK) return ESP_FAIL;
+        snprintf(s_dir, sizeof(s_dir), MOUNT "/%s", p);
+        mkdir(s_dir, 0777);
+        snprintf(s_dir, sizeof(s_dir), MOUNT "/%s/%s", p, n);
+        for (int i = 2; exists(s_dir) && i < 1000; i++) snprintf(s_dir, sizeof(s_dir), MOUNT "/%s/%s_%d", p, n, i);
     }
-    s_file = open_part(1);
-    if (!s_file) return ESP_FAIL;
     memset(&s_stats, 0, sizeof(s_stats));
-    s_err_msg[0] = 0;
     s_stats.parts = 1;
     s_last_lidar_t = 0;
     s_epoch_offset_us = clock_epoch_offset_us();

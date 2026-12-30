@@ -522,7 +522,7 @@ static void open_scan(bool calibration)
     esp_err_t err = rawlog_start(sc.cfg.project, name, hdr, sc.dir, sizeof(sc.dir));
     free(hdr);
     if (err != ESP_OK) {
-        set_state(SCAN_FAULT, "Could not create the scan file");
+        set_state(SCAN_FAULT, rawlog_error_text("Could not create the scan file"));
         return;
     }
     settings_note_project(sc.cfg.project);
@@ -739,7 +739,7 @@ static void scan_task(void *arg)
                 rawlog_stats_t rs;
                 rawlog_get_stats(&rs);
                 if (rs.write_error) {
-                    fault(rawlog_write_error_text());
+                    fault(rawlog_error_text("SD card write failed"));
                     break;
                 }
             }
