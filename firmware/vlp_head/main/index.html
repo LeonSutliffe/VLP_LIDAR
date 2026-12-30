@@ -97,7 +97,7 @@
 
   <div class="card">
     <label>Project name</label><input id="project">
-    <label>Next scan name (blank = date and time)</label><input id="scan_name">
+    <label>Next scan name (blank = date and time; scan number goes in front)</label><input id="scan_name">
     <label>Note for next scan (saved in the scan file)</label><input id="note" maxlength="127" placeholder="e.g. kitchen, door open">
     <label>Preset</label><div class="row" id="presets"></div>
     <div class="row">
@@ -283,7 +283,10 @@ async function loadScans() {
   let r;
   try { r = await (await fetch('/api/scans')).json(); } catch (e) { r = {ok:false, message:'Could not reach the scanner'}; }
   if (!r.ok) { box.style.color = 'var(--dim)'; box.style.fontSize = '13px'; box.textContent = r.message; return; }
-  scans = r.scans.sort((a, b) => b.time - a.time);
+  // Newest first: by scan number (the NNNN_ at the front of the name), which
+  // is right even when the head had no clock; then by file time.
+  const num = sc => { const m = /\/(\d{4,6})(_|$)/.exec(sc.path); return m ? +m[1] : -1; };
+  scans = r.scans.sort((a, b) => (num(b) - num(a)) || (b.time - a.time));
   box.style.color = ''; box.style.fontSize = '';
   box.innerHTML = scans.length ? '' : '<div style="color:var(--dim);font-size:13px">No scans on the card</div>';
   scans.forEach((sc, i) => {
@@ -403,6 +406,8 @@ async function refresh() {
     const busy = ['checking','starting','scanning','stopping','encoder_calibration'].includes(s.state);
     let head = s.message;
     if (s.state === 'idle') head = s.ready ? 'Ready' : ('Not ready: ' + s.not_ready);
+    const cd = s.state === 'countdown';   // button pressed: Stop cancels, Start skips the wait
+    if (cd) head = `Button pressed: scan starts in ${s.countdown_s} s`;
     $('status').textContent = head;
     const bits = [`${s.lidar_pps} lidar pkt/s`, `SD ${s.sd_free_mb} MB free`];
     if (s.return_mode === 'dual') bits.push('dual return');
@@ -410,7 +415,7 @@ async function refresh() {
     if (busy) bits.unshift(`${s.head_deg.toFixed(1)}°`);
     $('detail').textContent = bits.join(' · ');
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
-    $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
+    $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy && !cd;
     $('stall').style.display = s.stalled ? '' : 'none';
     calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy);
     drawLight(s, busy); drawBattery(s);
@@ -451,6 +456,7 @@ function statusItems(s, busy) {
               || (s.calibration_scan ? 'Calibration scan' : 'Scanning');
     add('busy', s.state === 'scanning' ? `${what}: ${Math.round(s.progress * 100)}%, head at ${s.head_deg.toFixed(1)}°` : what);
   }
+  if (s.state === 'countdown') add('busy', `Scan starts in ${s.countdown_s} s (press the button or Stop to cancel)`);
   if (s.state === 'fault') add('bad', s.message);
   if (s.state === 'done') {
     if (s.last_result === 'fail') add('bad', 'Last scan failed: ' + s.message);
@@ -497,6 +503,7 @@ function drawLight(s, busy) {
   if (busy) head = s.calibration_scan ? 'Calibration scan' : (s.state === 'encoder_calibration' ? 'Encoder calibration' : 'Scanning');
   else if (s.state === 'fault') head = 'Error';
   else if (s.state === 'done') head = 'Scan finished';
+  else if (s.state === 'countdown') head = 'Starting soon';
   else if (cls === 'bad' || cls === 'busy') head = 'Idle, not ready';
   else head = cls === 'warn' ? 'Idle, ready (see notes)' : 'Idle, ready';
   if (!L.length) L.push({l: 'ok', t: 'Ready to scan'});

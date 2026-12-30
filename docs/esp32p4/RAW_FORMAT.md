@@ -7,6 +7,16 @@ One scan = one folder on the SD card:
 /sdcard/<project>/<scan name>/scan.json     summary, written when the scan closes
 ```
 
+Every scan name starts with the scan number (4+ digits), so scans sort in
+the order they were taken even when the head had no clock:
+`0007_20261230_001234` (clock set), `0007_kitchen` (typed name),
+`0007_calibration_20261230_001234`, or plain `0007` (no clock, no name).
+The number counts up across power cycles, failed or stopped scans,
+calibration scans and firmware updates. It is one past the larger of the
+counter saved in NVS and the highest number already on the card, and it is
+saved when the scan starts, so a power cut can't reuse it. The same number
+is in the HEADER and in scan.json as `scan_number`.
+
 ## scan.pcap
 
 A standard libpcap file (magic `a1b2c3d4`, microsecond timestamps,
@@ -55,7 +65,7 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
 {
   "format": "vlp_lidar_raw", "version": 1,
   "firmware": "0.1.0",
-  "project": "home", "scan_name": "20261206_101500",
+  "project": "home", "scan_name": "0007_20261206_101500", "scan_number": 7,
   "note": "kitchen, door open",
   "calibration": false,
   "rpm": 2.0, "duration_s": 60, "direction": 0,

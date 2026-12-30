@@ -63,6 +63,13 @@ menu "VLP_LIDAR"
         config VLP_LONG_PRESS_MS
             int "Long press (release stall) after this many ms"
             default 1500
+        config VLP_BUTTON_DELAY_S
+            int "Seconds from a button press to the scan starting (0 = at once)"
+            range 0 60
+            default 10
+            help
+                Time to walk out of the scan. The LED flashes white, faster and
+                faster. Press again to cancel. Start on the phone page is not delayed.
     endmenu
 
     menu "Battery"
