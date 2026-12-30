@@ -81,6 +81,22 @@ esp_err_t battery_calibrate(uint32_t actual_mv)
     return ESP_OK;
 }
 
+esp_err_t battery_set_trim(uint32_t t)
+{
+    if (t < TRIM_MIN || t > TRIM_MAX) return ESP_ERR_INVALID_ARG;
+    if (t == s_trim) return ESP_OK;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("vlp", NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u32(h, "batt_trim", t);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+    s_trim = t;
+    s_batt_mv = (uint32_t)((uint64_t)s_raw_mv * t / 10000);
+    return ESP_OK;
+}
+
 static void battery_init(void)
 {
     nvs_handle_t h;

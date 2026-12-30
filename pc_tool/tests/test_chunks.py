@@ -56,7 +56,7 @@ def test_streamed_outputs_match_points(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pipeline, "CHUNK_PACKETS", 50)
     targets = {f: str(tmp_path / f"out.{f}") for f in ("pcd", "e57", "laz")}
-    rep = convert.convert(pcap, targets, app_mount=None)
+    rep = convert.convert(pcap, targets, app_mount=None, level=False)
     # the sim's mount is not embedded, so convert used defaults; compare like with like
     ref = _points(pipeline.load(pcap), rep["stats"]["mount"], 10**9)
     assert rep["stats"]["chunks"] > 5

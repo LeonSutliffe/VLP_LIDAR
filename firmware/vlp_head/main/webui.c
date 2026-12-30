@@ -10,6 +10,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/ip4_addr.h"
@@ -336,6 +337,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "sd_ok", rawlog_sd_ok());
     cJSON_AddStringToObject(j, "sd_state", rawlog_sd_state());
     cJSON_AddStringToObject(j, "sd_format_result", rawlog_sd_format_result());
+    cJSON_AddBoolToObject(j, "backup_offer", backup_offer());
     cJSON_AddNumberToObject(j, "sd_free_mb", (double)(rawlog_sd_free_bytes() / (1024 * 1024)));
     cJSON_AddNumberToObject(j, "sd_total_mb", (double)(rawlog_sd_total_bytes() / (1024 * 1024)));
     cJSON_AddBoolToObject(j, "mks_ok", st.mks_ok);
@@ -345,6 +347,12 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(j, "home_wifi_ip", s_sta_ip);
     cJSON_AddStringToObject(j, "home_wifi_state", s_sta_state);
     cJSON_AddStringToObject(j, "project", c.project);
+    {
+        char recent[RECENT_PROJECTS_MAX][48];
+        int n = settings_recent_projects(recent, RECENT_PROJECTS_MAX);
+        cJSON *a = cJSON_AddArrayToObject(j, "recent_projects");
+        for (int i = 0; i < n; i++) cJSON_AddItemToArray(a, cJSON_CreateString(recent[i]));
+    }
     cJSON_AddStringToObject(j, "scan_name", c.scan_name);
     cJSON_AddStringToObject(j, "note", c.note);
     cJSON_AddNumberToObject(j, "rpm", c.rpm);
@@ -427,6 +435,7 @@ static esp_err_t h_settings(httpd_req_t *r)
         if (why) return ok(r, ESP_ERR_INVALID_ARG, why);
     }
     esp_err_t err = settings_set(&c);
+    if (err == ESP_OK) backup_auto(false);
     return ok(r, err, err == ESP_OK ? (ap_changed ? "Saved. Restart the scanner, then join the hotspot with the new password."
                                        : wifi_changed ? "Saved. Restart the scanner to join the new WiFi." : "Saved")
                                     : "RPM must be 0.125-20, duration 5-600 s (10 min max)");
@@ -483,6 +492,7 @@ static esp_err_t h_driver_post(httpd_req_t *r)
     char msg[160];
     esp_err_t err = scan_driver_write(&m, msg, sizeof(msg));
     if (err == ESP_ERR_INVALID_ARG) snprintf(msg, sizeof(msg), "Out of range: current 0-%d mA, holding 10-90%%, microstep 1-256", MKS_MAX_CURRENT_MA);
+    if (err == ESP_OK) backup_auto(true);
     return ok(r, err, msg);
 }
 
@@ -514,6 +524,7 @@ static esp_err_t h_battery_cal(httpd_req_t *r)
     const char *msg = "Send actual_mv";
     if (cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble < 30000) {
         err = battery_calibrate((uint32_t)v->valuedouble);
+        if (err == ESP_OK) backup_auto(false);
         msg = err == ESP_OK ? NULL
             : err == ESP_ERR_INVALID_STATE ? "No battery reading"
             : err == ESP_ERR_INVALID_ARG ? "More than 15 % off: check the divider wiring"
@@ -581,6 +592,43 @@ static esp_err_t h_scan_delete(httpd_req_t *r)
                      : err == ESP_ERR_INVALID_ARG ? "Not a scan name"
                      : err == ESP_ERR_NOT_FOUND ? "That scan is not on the card"
                      : err == ESP_ERR_INVALID_STATE ? card_msg(err) : "Could not delete all of it");
+}
+
+// Settings backup on the SD card (backup.c).
+// GET /api/backup: what the card's backup holds (date, project, WiFi name).
+// POST /api/backup {"action":"save"} writes it; {"action":"restore"} loads
+// it, and restarts the scanner if the WiFi settings changed.
+static void restart_cb(void *arg) { esp_restart(); }
+
+static esp_err_t h_backup_get(httpd_req_t *r)
+{
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddBoolToObject(j, "ok", backup_info(j) == ESP_OK);
+    return send_json(r, j);
+}
+
+static esp_err_t h_backup_post(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    cJSON *a = j ? cJSON_GetObjectItem(j, "action") : NULL;
+    bool save = cJSON_IsString(a) && !strcmp(a->valuestring, "save");
+    bool restore = cJSON_IsString(a) && !strcmp(a->valuestring, "restore");
+    cJSON_Delete(j);
+    char msg[200];
+    if (save) return ok(r, backup_save(msg, sizeof(msg)), msg);
+    if (!restore) return ok(r, ESP_ERR_INVALID_ARG, "Unknown action");
+    bool restart = false;
+    esp_err_t err = backup_restore(msg, sizeof(msg), &restart);
+    if (err == ESP_OK && restart) {
+        esp_timer_handle_t t;
+        const esp_timer_create_args_t ta = {.callback = restart_cb, .name = "bk_restart"};
+        if (esp_timer_create(&ta, &t) == ESP_OK) esp_timer_start_once(t, 2000 * 1000);   // let the reply get out
+    }
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddBoolToObject(out, "ok", err == ESP_OK);
+    cJSON_AddStringToObject(out, "message", msg);
+    cJSON_AddBoolToObject(out, "restarting", err == ESP_OK && restart);
+    return send_json(r, out);
 }
 
 // POST /api/return_mode {"mode":"strongest"|"dual"|"last"}: Settings ->
@@ -798,6 +846,8 @@ esp_err_t webui_init(void)
         {.uri = "/api/scans", .method = HTTP_GET, .handler = h_scans},
         {.uri = "/api/scans/delete", .method = HTTP_POST, .handler = h_scan_delete},
         {.uri = "/api/return_mode", .method = HTTP_POST, .handler = h_return_mode},
+        {.uri = "/api/backup", .method = HTTP_GET, .handler = h_backup_get},
+        {.uri = "/api/backup", .method = HTTP_POST, .handler = h_backup_post},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
         {.uri = "/api/calibrate", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START_CALIBRATION},

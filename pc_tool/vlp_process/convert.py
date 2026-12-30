@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from . import __version__, calib, pipeline, records
+from . import __version__, bumpcheck, calib, pipeline, records
 from . import mount as mountmod
 from .pcapio import read_udp_records, scan_parts
 
@@ -141,7 +141,9 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
                 meta = {"description": f"VLP_LIDAR scan, project {info.get('project', '')}",
                         "station_name": info.get("scan_name") or scan.header.get("scan_name", "scan"),
                         "sensor_vendor": "Velodyne", "sensor_model": "VLP-16",
-                        "coordinate_metadata": "metres; origin on the head's turning axis, Z up, X = head direction at scan start"}
+                        "coordinate_metadata": "metres; origin on the head's turning axis, X = head direction at scan start, "
+                                               + ("Z up, levelled to the floor" if proc.level_rot is not None
+                                                  else "Z = head turning axis (not levelled)")}
                 writers[fmt] = E57StreamWriter(tmp, metadata=meta)
             elif fmt in ("laz", "las"):
                 tmp = path + ".part." + fmt   # laspy picks compression from the extension
@@ -150,6 +152,7 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
                 raise ValueError(f"unknown format {fmt!r}")
             tmps[fmt] = tmp
 
+        bump = bumpcheck.BumpCheck(proc)
         label = "converting" if writers else "decoding"
         for res in proc.chunks(progress=lambda f, t="": say(0.05 + 0.9 * f, f"{label} ({proc.stats['chunks']}/{proc.n_chunks})")):
             for fmt, w in writers.items():
@@ -157,8 +160,14 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
                     w.append([res.xyz[:, 0], res.xyz[:, 1], res.xyz[:, 2], res.intensity])
                 else:
                     w.append(res.xyz, res.intensity, ring=res.ring, return_idx=res.return_idx, t_s=res.t_s)
+            bump.add(res)
             del res
 
+        say(0.95, "checking for tripod movement")
+        try:
+            proc.stats["bump_check"] = bump.result()
+        except Exception as e:  # noqa: BLE001 - never lose a conversion to the check
+            proc.stats["bump_check"] = {"checked": False, "moved": False, "note": f"check failed: {e}"}
         info["stats"] = proc.stats
         say(0.96, "finishing files")
         written = {}
@@ -179,9 +188,20 @@ def write_outputs(proc: pipeline.Processing, scan: pipeline.RawScan, targets: di
         raise
 
 
-def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=None) -> dict:
+def level_summary(lv: dict | None) -> str:
+    """One line for the GUI / CLI about auto-level."""
+    if not lv:
+        return "not levelled (off)"
+    if not lv.get("found"):
+        return "not levelled: " + lv.get("reason", "no floor found")
+    return f"levelled {lv['tilt_deg']:.2f}° (floor {lv['floor_below_head_m']:.2f} m below)"
+
+
+def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=None,
+            level: bool = True) -> dict:
     """Convert one scan. targets: {format: output path}. Calibration scans are
-    solved instead (targets ignored). Returns a report dict."""
+    solved instead (targets ignored). level: find the floor first and turn
+    the cloud so it is flat (level.py). Returns a report dict."""
     say = progress or (lambda f, t="": None)
     t0 = time.time()
     say(0.0, "reading")
@@ -205,16 +225,31 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
             mountmod.write_calibration(os.path.join(scan_dir, CAL_RESULT_FILE), rec)
     else:
         say(0.02, "fitting clocks")
-        proc = pipeline.Processing(scan, mount)
+        rot, lv = None, None
+        if level:
+            lv = pipeline.find_level(scan, mount, progress=lambda f, t="": say(0.02 + 0.08 * f, "finding the floor"))
+            rot = lv.pop("rotation", None)
+            report["level"] = lv
+        proc = pipeline.Processing(scan, mount, level_rot=rot)
+        proc.stats["level"] = lv
         project, name = scan_names(pcap, scan.header)
         info = {"project": project, "scan_name": name, "header": scan.header, "mount_source": source,
-                "tool": f"vlp_process {__version__}"}
+                "tool": f"vlp_process {__version__}", "level": lv}
         report["kind"] = "scan"
-        report["outputs"] = write_outputs(proc, scan, targets, info, progress=say)
+        start = 0.1 if level else 0.0
+        report["outputs"] = write_outputs(proc, scan, targets, info,
+                                          progress=lambda f, t="": say(start + (1 - start) * f, t))
         report["stats"] = proc.stats
     report["seconds"] = round(time.time() - t0, 1)
+    warnings = []
+    bc = (report.get("stats") or {}).get("bump_check") or {}
+    if bc.get("moved"):
+        report["bump_warning"] = bumpcheck.summary(bc)
+        warnings.append(report["bump_warning"])
     if scan.footer is None:
-        report["warning"] = "scan has no footer (power lost mid-scan?); processed what was recorded"
+        warnings.append("scan has no footer (power lost mid-scan?); processed what was recorded")
+    if warnings:
+        report["warning"] = "; ".join(warnings)
     try:
         with open(os.path.join(scan_dir, REPORT_FILE), "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, default=str)
@@ -224,7 +259,8 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
     return report
 
 
-def preview(pcap: str, app_mount: dict | None = None, max_points: int = 600_000) -> tuple[np.ndarray, np.ndarray, dict]:
+def preview(pcap: str, app_mount: dict | None = None, max_points: int = 600_000,
+            level: bool = False) -> tuple[np.ndarray, np.ndarray, dict]:
     """Low-res cloud for the preview pane: decodes every Nth packet."""
     scan = pipeline.load(pcap)
     m, source = mountmod.resolve(scan.header, os.path.dirname(os.path.abspath(pcap)), app_mount)
@@ -233,4 +269,10 @@ def preview(pcap: str, app_mount: dict | None = None, max_points: int = 600_000)
     step = max(1, int(np.ceil(est / max_points)))
     res = pipeline.process(scan, m, packet_step=step)
     info = dict(res.stats, mount_source=source, header=scan.header, footer=scan.footer)
+    if level:
+        from . import level as levelmod
+        lv = levelmod.find_floor(res.xyz)
+        if lv["found"]:
+            res.xyz = levelmod.apply(res.xyz, levelmod.rotation_to_up(lv["normal"]))
+        info["level"] = lv
     return res.xyz.astype(np.float32), res.intensity.astype(np.float32), info

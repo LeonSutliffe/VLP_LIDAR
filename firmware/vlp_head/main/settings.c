@@ -1,4 +1,5 @@
 // Settings kept in NVS so the button can start scans with no phone around.
+#include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -13,6 +14,7 @@ static const char *TAG = "settings";
 static SemaphoreHandle_t s_lock;
 static vlp_settings_t s;
 static volatile int64_t s_epoch_offset;   // 0 = unknown
+static bool s_fresh = true;
 
 void clock_set_epoch_us(int64_t epoch_us)
 {
@@ -45,6 +47,59 @@ static void get_str(nvs_handle_t h, const char *k, char *dst, size_t n)
     if (nvs_get_str(h, k, dst, &len) != ESP_OK) return;
 }
 
+// ---- recent projects: names that a scan was actually saved under, newest
+// first, kept in NVS key "recent_proj" as lines. Only scans add to it, so a
+// typo that was saved but never scanned with never shows up.
+static char s_recent[RECENT_PROJECTS_MAX][sizeof(((vlp_settings_t *)0)->project)];
+static int s_recent_n;
+
+static void recent_load(nvs_handle_t h)
+{
+    char buf[RECENT_PROJECTS_MAX * sizeof(s_recent[0])] = "";
+    size_t len = sizeof(buf);
+    if (nvs_get_str(h, "recent_proj", buf, &len) != ESP_OK) return;
+    s_recent_n = 0;
+    for (char *line = strtok(buf, "\n"); line && s_recent_n < RECENT_PROJECTS_MAX; line = strtok(NULL, "\n"))
+        snprintf(s_recent[s_recent_n++], sizeof(s_recent[0]), "%s", line);
+}
+
+int settings_recent_projects(char out[][48], int max)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int n = s_recent_n < max ? s_recent_n : max;
+    for (int i = 0; i < n; i++) memcpy(out[i], s_recent[i], sizeof(s_recent[0]));
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
+void settings_note_project(const char *project)
+{
+    if (!project || !project[0] || strchr(project, '\n')) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_recent_n > 0 && strcmp(s_recent[0], project) == 0) {   // already first: no flash write
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    int at = s_recent_n < RECENT_PROJECTS_MAX ? s_recent_n : RECENT_PROJECTS_MAX - 1;   // slot to drop
+    for (int i = 0; i < s_recent_n; i++)
+        if (strcmp(s_recent[i], project) == 0) { at = i; break; }
+    if (at == s_recent_n) s_recent_n++;
+    memmove(s_recent[1], s_recent[0], at * sizeof(s_recent[0]));
+    snprintf(s_recent[0], sizeof(s_recent[0]), "%s", project);
+    char buf[RECENT_PROJECTS_MAX * sizeof(s_recent[0])] = "";
+    for (int i = 0; i < s_recent_n; i++) {
+        if (i) strcat(buf, "\n");
+        strcat(buf, s_recent[i]);
+    }
+    nvs_handle_t h;
+    if (nvs_open("vlp", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "recent_proj", buf);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    xSemaphoreGive(s_lock);
+}
+
 esp_err_t settings_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -57,6 +112,7 @@ esp_err_t settings_init(void)
     defaults(&s);
     nvs_handle_t h;
     if (nvs_open("vlp", NVS_READONLY, &h) == ESP_OK) {
+        s_fresh = false;
         uint32_t u32;
         uint8_t u8;
         int64_t i64;
@@ -82,6 +138,7 @@ esp_err_t settings_init(void)
         get_str(h, "cal_at", s.cal_at, sizeof(s.cal_at));
         if (nvs_get_u8(h, "puck_rest", &u8) == ESP_OK) s.puck_rest = u8 ? 1 : 0;
         if (nvs_get_u8(h, "motor_free", &u8) == ESP_OK) s.motor_free = u8 ? 1 : 0;
+        recent_load(h);
         nvs_close(h);
     }
     ESP_LOGI(TAG, "project=%s rpm=%.3f duration=%us scans since calibration=%u", s.project, s.rpm,
@@ -132,3 +189,5 @@ esp_err_t settings_set(const vlp_settings_t *in)
     xSemaphoreGive(s_lock);
     return err;
 }
+
+bool settings_fresh(void) { return s_fresh; }

@@ -39,24 +39,46 @@ def head_angle_deg(t_s: np.ndarray, rpm: float, ramp_s: float, duration_s: float
     return ang + w * down - 0.5 * a * down ** 2
 
 
-def ray_box_distance(origins: np.ndarray, dirs: np.ndarray) -> np.ndarray:
+def ray_box_distance(origins: np.ndarray, dirs: np.ndarray, room_min=ROOM_MIN, room_max=ROOM_MAX) -> np.ndarray:
     """Distance from origins (inside the box) along unit dirs to the box wall."""
     with np.errstate(divide="ignore", invalid="ignore"):
-        t_hi = np.where(dirs > 0, (ROOM_MAX - origins) / dirs, np.inf)
-        t_lo = np.where(dirs < 0, (ROOM_MIN - origins) / dirs, np.inf)
+        t_hi = np.where(dirs > 0, (room_max - origins) / dirs, np.inf)
+        t_lo = np.where(dirs < 0, (room_min - origins) / dirs, np.inf)
     return np.minimum(t_hi, t_lo).min(axis=1)
+
+
+def ray_solid_box_distance(origins, dirs, bmin, bmax) -> np.ndarray:
+    """Distance to a solid box seen from outside it (inf if missed)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t1 = (bmin - origins) / dirs
+        t2 = (bmax - origins) / dirs
+    tn = np.nanmax(np.minimum(t1, t2), axis=1)
+    tf = np.nanmin(np.maximum(t1, t2), axis=1)
+    return np.where((tf >= tn) & (tn > 0), tn, np.inf)
 
 
 def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float = 0.5,
              dual: bool = False, vlp_rpm: float = 600.0, mount=None, drift_ppm: float = 40.0,
              vlp_clock_start_us: float = 3_599_000_000.0, seed: int = 1,
-             header_extra: dict | None = None) -> dict:
-    """Returns the true clock parameters, for tests."""
+             header_extra: dict | None = None, tilt_deg=(0.0, 0.0), room_min=None,
+             boxes=(), bump: dict | None = None) -> dict:
+    """Returns the true clock parameters, for tests. tilt_deg: (about x,
+    about y) tilt of the tripod: the head's turning axis is that far off
+    the room's vertical. boxes: extra solid (min, max) boxes in the room
+    (a table...), in room coordinates.
+
+    bump: knock the tripod partway through, e.g. {"at_s": 3.0, "shift_m":
+    [0.02, 0, 0], "tilt_deg": 0.3} (seconds after the head starts moving;
+    tilt is about the room's x axis). The room stays put, the scanner moves."""
     rng = np.random.default_rng(seed)
     mount = mount or {"mount_x": 0.03, "mount_y": 0.0, "mount_z": 0.12,
                       "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "mount_yaw_deg": 0.0}
     r_mount = euler_zyx_matrix(*(math.radians(mount[k]) for k in ("mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg")))
     t_mount = np.array([mount["mount_x"], mount["mount_y"], mount["mount_z"]])
+
+    r_tilt = euler_zyx_matrix(math.radians(tilt_deg[0]), math.radians(tilt_deg[1]), 0.0)
+    rmin = ROOM_MIN if room_min is None else np.asarray(room_min, dtype=np.float64)
+    boxes = [(np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)) for a, b in boxes]
 
     p4_offset_us = 5_000_000.0            # P4 clock when the VLP clock reads 0 (relative)
     drift = drift_ppm * 1e-6
@@ -65,6 +87,12 @@ def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float
     pre_s, post_s = 0.3, 0.3
     total_s = pre_s + 2 * ramp_s + duration_s + post_s
     motion_t0_p4 = to_p4(vlp_clock_start_us) + pre_s * 1e6
+
+    if bump:
+        bump_t_p4 = motion_t0_p4 + float(bump.get("at_s", 0.0)) * 1e6
+        bump_r = euler_zyx_matrix(math.radians(float(bump.get("tilt_deg", 0.0))), 0.0,
+                                  math.radians(float(bump.get("twist_deg", 0.0))))
+        bump_t = np.asarray(bump.get("shift_m", (0.0, 0.0, 0.0)), dtype=np.float64)
 
     def head_at_p4(t_p4_us):
         return head_angle_deg((np.asarray(t_p4_us) - motion_t0_p4) / 1e6, rpm, ramp_s, duration_s)
@@ -112,13 +140,19 @@ def generate(path: str, rpm: float = 2.0, duration_s: float = 6.0, ramp_s: float
                 head = np.radians(head_at_p4(to_p4(t_fire)))
                 c, s = np.cos(head), np.sin(head)
 
+                bumped = bool(bump) and to_p4(tb) >= bump_t_p4
+
                 def to_world(p):
                     q = (p + np.array([0.0, 0.0, OPTICAL_OFFSET_M])) @ r_mount.T + t_mount
-                    return np.stack([q[:, 0] * c - q[:, 1] * s, q[:, 0] * s + q[:, 1] * c, q[:, 2]], axis=1)
+                    h = np.stack([q[:, 0] * c - q[:, 1] * s, q[:, 0] * s + q[:, 1] * c, q[:, 2]], axis=1)
+                    h = h @ r_tilt.T
+                    return h @ bump_r.T + bump_t if bumped else h
 
                 o_w = to_world(orig_s)
                 d_w = to_world(orig_s + dirs_s) - o_w
-                dist = ray_box_distance(o_w, d_w)
+                dist = ray_box_distance(o_w, d_w, rmin)
+                for bmin, bmax in boxes:
+                    dist = np.minimum(dist, ray_solid_box_distance(o_w, d_w, bmin, bmax))
                 if dual and b % 2 == 1:
                     dist = dist + np.where(ch % 4 == 0, 0.004, 0.0)  # some second returns differ slightly
                 raw = np.clip(np.round(dist / 0.002), 0, 65535).astype(np.uint16)

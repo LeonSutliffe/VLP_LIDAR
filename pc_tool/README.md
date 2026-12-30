@@ -65,6 +65,32 @@ Dual-return scans keep both returns.
 - The "Mount from" column says where each scan's values come from:
   embedded in the scan, a file in the scan folder, or the app settings.
 
+### Level to floor
+
+**Level to floor** (next to the formats, on by default) fixes a tripod that
+wasn't quite level. Before converting, a quick low-res pass finds the floor:
+the lowest large flat surface below the scanner within 8° of level (so a
+table top under the scanner isn't mistaken for it). The whole cloud is then
+turned by that tilt so the floor comes out flat. The origin stays on the
+head's turning axis and the heading is kept; nothing is moved or cut. The
+status column says how much it tilted ("levelled 1.84°"), or why it left the
+cloud alone (no floor in view, or a slope steeper than 8°). The tilt also
+goes in `process_report.json` and the LAZ/E57 metadata. The preview is
+levelled the same way when it's ticked. CLI: `--no-level` to turn it off.
+
+### Bump check (did the tripod move?)
+
+Every full turn of the head sees the whole room, so while a scan converts
+the app keeps a thinned copy of the first and the last full turn and lines
+the last one up with the first. If the scanner was knocked partway
+through, the status turns orange ("⚠ tripod moved: 15 mm, 0.20°"), a
+pop-up lists those scans when the batch ends, and hovering the status
+shows the shift in x/y/z, tilt and twist. The numbers are also in
+`process_report.json` and the LAZ/E57 scan info under `bump_check`.
+It needs at least 2 full turns. It warns above 10 mm or 0.1°
+(`WARN_SHIFT_MM` / `WARN_ROTATION_DEG` in `bumpcheck.py`); these are first
+guesses, to be tuned on real scans.
+
 ### Bottom cut
 
 Under the preview, tick **Show bottom-cut window** and adjust the two

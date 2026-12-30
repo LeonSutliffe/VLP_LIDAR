@@ -21,6 +21,7 @@ _DEFAULTS = {
     "baud": 115200,
     "scanner_addr": "4.3.2.1",
     "offer_raw_move": "yes",   # after converting, offer to move raws into <output>/raw files
+    "level": 1,   # auto-level to the floor (level.py)
 }
 
 

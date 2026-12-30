@@ -524,6 +524,7 @@ static void open_scan(bool calibration)
         set_state(SCAN_FAULT, "Could not create the scan file");
         return;
     }
+    settings_note_project(sc.cfg.project);
     // Save the number now, not at the end, so a power cut mid-scan can't
     // hand the same number to the next scan.
     vlp_settings_t c;
