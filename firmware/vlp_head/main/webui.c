@@ -345,6 +345,12 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(j, "home_wifi_ip", s_sta_ip);
     cJSON_AddStringToObject(j, "home_wifi_state", s_sta_state);
     cJSON_AddStringToObject(j, "project", c.project);
+    {
+        char recent[RECENT_PROJECTS_MAX][48];
+        int n = settings_recent_projects(recent, RECENT_PROJECTS_MAX);
+        cJSON *a = cJSON_AddArrayToObject(j, "recent_projects");
+        for (int i = 0; i < n; i++) cJSON_AddItemToArray(a, cJSON_CreateString(recent[i]));
+    }
     cJSON_AddStringToObject(j, "scan_name", c.scan_name);
     cJSON_AddStringToObject(j, "note", c.note);
     cJSON_AddNumberToObject(j, "rpm", c.rpm);

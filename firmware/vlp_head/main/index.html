@@ -61,6 +61,8 @@
   .pop .sub { color:var(--dim); font-size:13px; margin-top:6px; }
   #battpct { font-size:28px; font-weight:700; }
   #presets button { padding:9px 4px; font-size:15px; margin-top:0; }
+  #recent { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  #recent button { width:auto; margin:0; padding:7px 12px; font-size:14px; font-weight:500; max-width:100%; overflow-wrap:anywhere; }
   #presets small { display:block; font-weight:400; font-size:12px; opacity:.8; }
 </style>
 </head>
@@ -96,7 +98,8 @@
   </div>
 
   <div class="card">
-    <label>Project name</label><input id="project">
+    <label>Project name (pick a recent one or type a new one)</label><input id="project" oninput="markRecent()">
+    <div id="recent"></div>
     <label>Next scan name (blank = date and time; scan number goes in front)</label><input id="scan_name">
     <label>Note for next scan (saved in the scan file)</label><input id="note" maxlength="127" placeholder="e.g. kitchen, door open">
     <label>Preset</label><div class="row" id="presets"></div>
@@ -420,6 +423,24 @@ function markPreset() {   // colour the preset that matches the RPM and duration
   const r = parseFloat($('rpm').value), d = parseInt($('duration_s').value);
   [...$('presets').children].forEach((b, i) => b.className = PRESETS[i].rpm === r && PRESETS[i].duration_s === d ? '' : 'alt');
 }
+// ---- recent projects: names scans were saved under (kept on the scanner), newest first.
+// Tap one to fill the box and save it, so the button's next scan goes there too.
+let recent = [];
+function drawRecent(list) {
+  if (JSON.stringify(list) === JSON.stringify(recent)) return;
+  recent = list;
+  const box = $('recent'); box.innerHTML = '';
+  recent.forEach(name => {
+    const b = document.createElement('button');
+    b.textContent = name; b.onclick = () => { $('project').value = name; markRecent(); save(); };
+    box.appendChild(b);
+  });
+  markRecent();
+}
+function markRecent() {
+  const v = $('project').value.trim();
+  [...$('recent').children].forEach(b => b.className = b.textContent === v ? '' : 'alt');
+}
 function preset(i) { $('rpm').value = PRESETS[i].rpm; $('duration_s').value = PRESETS[i].duration_s; turns(); save(); }
 function turns() {
   markPreset();
@@ -453,9 +474,10 @@ async function refresh() {
     $('wifist').textContent = s.home_wifi_state ? `Home WiFi: ${s.home_wifi_state}` : '';
     updStatus(s);
     follow(s);
+    drawRecent(s.recent_projects || []);
     if (!loaded) {
       for (const k of ['project','scan_name','rpm','duration_s','wifi_ssid','sta_ip','sta_gw','sta_mask']) $(k).value = s[k];
-      loaded = true; turns();
+      loaded = true; turns(); markRecent();
       if (!s.clock_set) post('time', {epoch_ms: Date.now() - new Date().getTimezoneOffset() * 60000});
     }
   } catch (e) {
