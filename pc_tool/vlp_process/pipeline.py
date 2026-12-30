@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import clockfit, filters, records, vlp16
+from . import clockfit, filters, level, records, vlp16
 from .mount import DEFAULT_MOUNT
 from .pcapio import read_udp_records, scan_parts
 from .transform import sensor_to_world
@@ -140,11 +140,13 @@ class Processing:
 
     bottom_cut: (start, end) VLP azimuth window to drop, None for no cut,
     default = filters.default_bottom_cut(). packet_step > 1 decodes only
-    every Nth packet (quick preview)."""
+    every Nth packet (quick preview). level_rot: rotation from
+    level.rotation_to_up() that levels the floor, None to leave as is."""
 
     def __init__(self, scan: RawScan, mount: dict | None = None, min_range: float = 0.4,
                  max_range: float = 120.0, bottom_cut=_DEFAULT_CUT, packet_step: int = 1,
-                 keep_sensor: bool = False, chunk_packets: int | None = None):
+                 keep_sensor: bool = False, chunk_packets: int | None = None,
+                 level_rot=None):
         if scan.n_packets == 0:
             raise ValueError("scan has no VLP-16 data packets")
         if len(scan.enc_t_us) < 2:
@@ -155,6 +157,8 @@ class Processing:
         self.min_range, self.max_range = min_range, max_range
         self.bottom_cut = filters.default_bottom_cut() if bottom_cut is _DEFAULT_CUT else bottom_cut
         self.keep_sensor = keep_sensor
+        # 3x3 rotation applied to every point after the head (auto-level), or None
+        self.level_rot = None if level_rot is None else np.asarray(level_rot, dtype=np.float64)
         self.packet_step = max(1, int(packet_step))
         self.chunk_packets = max(1, int(chunk_packets or CHUNK_PACKETS))
 
@@ -220,6 +224,7 @@ class Processing:
 
             head_deg = np.interp(t_p4[keep], scan.enc_t_us, self.head_deg_samples)
             xyz = sensor_to_world(pts.xyz[keep], np.radians(head_deg), mount_xyz, mount_rpy)
+            xyz = level.apply(xyz, self.level_rot)
             st["points"] += int(xyz.shape[0])
             st["chunks"] += 1
             res = Result(xyz, pts.intensity[keep], pts.ring[keep], head_deg, st,
@@ -248,17 +253,33 @@ def concat(parts: list[Result], stats: dict) -> Result:
 def process(scan: RawScan, mount: dict | None = None, min_range: float = 0.4,
             max_range: float = 120.0, only_full_speed: bool = False,
             bottom_cut=_DEFAULT_CUT, packet_step: int = 1, keep_sensor: bool = False,
-            progress=None) -> Result:
+            progress=None, level_rot=None) -> Result:
     """Whole scan in memory at once. Fine for previews (packet_step) and
     calibration scans; long scans should use Processing(...).chunks().
     progress: callable(0..1, text)."""
     say = progress or (lambda f, t="": None)
     say(0.05, "fitting clocks")
     proc = Processing(scan, mount, min_range=min_range, max_range=max_range,
-                      bottom_cut=bottom_cut, packet_step=packet_step, keep_sensor=keep_sensor)
+                      bottom_cut=bottom_cut, packet_step=packet_step, keep_sensor=keep_sensor,
+                      level_rot=level_rot)
     parts = list(proc.chunks(progress=lambda f, t="": say(0.15 + 0.55 * f, t)))
     say(0.7, "done")
     return concat(parts, proc.stats)
+
+
+LEVEL_PASS_POINTS = 1_500_000
+
+
+def find_level(scan: RawScan, mount: dict | None = None, progress=None) -> dict:
+    """Quick low-res pass over the scan to find the floor (level.find_floor).
+    Returns its result, plus "rotation" (3x3 list) when a floor was found."""
+    step = max(1, int(np.ceil(scan.n_packets * 300 / LEVEL_PASS_POINTS)))
+    res = process(scan, mount, packet_step=step, progress=progress)
+    out = level.find_floor(res.xyz)
+    out["pass_packet_step"] = step
+    if out["found"]:
+        out["rotation"] = level.rotation_to_up(out["normal"]).tolist()
+    return out
 
 
 def load_mount(path: str | None) -> dict:

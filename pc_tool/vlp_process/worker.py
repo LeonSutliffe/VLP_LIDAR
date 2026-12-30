@@ -28,7 +28,8 @@ def main(argv=None) -> int:
                 last[0] = f
                 _emit({"type": "progress", "f": round(float(f), 3), "text": text})
 
-        report = convert.convert(job["pcap"], job.get("targets", {}), job.get("mount"), progress)
+        report = convert.convert(job["pcap"], job.get("targets", {}), job.get("mount"), progress,
+                                 level=bool(job.get("level", True)))
         _emit({"type": "done", "report": report})
         return 0
     except Exception as e:  # noqa: BLE001 - report everything to the GUI
