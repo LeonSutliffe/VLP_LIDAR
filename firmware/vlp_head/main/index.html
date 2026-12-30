@@ -31,6 +31,9 @@
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center; padding:20px; }
   .modal .card { max-width:420px; }
   .warn { color:var(--warn); }
+  .scan { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid #2a2e36; font-size:14px; }
+  .scan span { flex:1; overflow-wrap:anywhere; } .scan small { color:var(--dim); display:block; }
+  .scan button { width:auto; margin:0; padding:6px 12px; font-size:13px; }
   #calres b { font-size:18px; }
   /* header: logo, battery icon, status light */
   header { display:flex; align-items:center; gap:14px; margin:6px 0 14px; position:relative; }
@@ -57,6 +60,8 @@
   .pop li i.bad { background:var(--bad); } .pop li i.busy { background:var(--blue); }
   .pop .sub { color:var(--dim); font-size:13px; margin-top:6px; }
   #battpct { font-size:28px; font-weight:700; }
+  #presets button { padding:9px 4px; font-size:15px; margin-top:0; }
+  #presets small { display:block; font-weight:400; font-size:12px; opacity:.8; }
 </style>
 </head>
 <body>
@@ -73,7 +78,7 @@
     <div id="status">Connecting...</div>
     <div id="detail"></div>
     <div class="bar"><div id="prog"></div></div>
-    <button id="start" onclick="cmd('start')">Start scan</button>
+    <button id="start" onclick="startScan()">Start scan</button>
     <button id="stop" class="stop" onclick="cmd('stop')">Stop</button>
     <button id="cal" class="alt" onclick="cmd('calibrate')">Calibrate (mount offset scan, 30 s)</button>
     <button id="stall" class="alt" onclick="cmd('release_stall')">Release stall</button>
@@ -93,6 +98,8 @@
   <div class="card">
     <label>Project name</label><input id="project">
     <label>Next scan name (blank = date and time)</label><input id="scan_name">
+    <label>Note for next scan (saved in the scan file)</label><input id="note" maxlength="127" placeholder="e.g. kitchen, door open">
+    <label>Preset</label><div class="row" id="presets"></div>
     <div class="row">
       <div><label>RPM</label><input id="rpm" type="number" step="0.125" min="0.125" max="20"></div>
       <div><label>Duration (s)</label><input id="duration_s" type="number" step="1" min="5" max="3600"></div>
@@ -143,9 +150,10 @@
       <label>Scanner hotspot password (blank = keep; 8+ characters)</label><input id="ap_pass" type="password" autocomplete="new-password">
       <div id="apwarn" class="warn" style="font-size:13px;margin-top:6px"></div>
       <button class="alt" onclick="saveHotspot()">Save hotspot password</button>
-      <details id="sdfmt" style="margin-top:12px">
+      <details id="sdfmt" style="margin-top:12px" ontoggle="if (this.open) loadScans()">
         <summary>SD card</summary>
         <div id="sdinfo" style="color:var(--dim);font-size:13px;margin-top:6px"></div>
+        <div id="scanlist" style="margin-top:8px"></div>
         <button class="stop" id="sdbtn" onclick="showFmt(true)">Format SD card...</button>
         <div id="sdmsg" style="font-size:13px;margin-top:6px"></div>
       </details>
@@ -189,6 +197,15 @@
   </div>
 </div>
 
+<div class="modal" id="delmodal">
+  <div class="card">
+    <div style="font-size:18px;font-weight:600" class="warn">Delete scan</div>
+    <p>Delete <b id="delname"></b> (<span id="delsize"></span>) from the SD card? This cannot be undone.</p>
+    <button class="stop" onclick="delScan()">Delete</button>
+    <button class="alt" onclick="showDel(null)">Cancel</button>
+  </div>
+</div>
+
 <div class="modal" id="fmtmodal">
   <div class="card">
     <div style="font-size:18px;font-weight:600" class="warn">Format SD card</div>
@@ -211,6 +228,23 @@ async function post(path, body) {
   return r.json();
 }
 function toast(t) { $('toast').textContent = t || ''; }
+// The scanner clears the scan name and note once a scan has used them. Boxes the
+// user hasn't touched follow the scanner, so an old note doesn't linger on the page.
+const shown = {};
+function follow(s) {
+  for (const k of ['scan_name', 'note']) {
+    if (document.activeElement !== $(k) && $(k).value === (shown[k] ?? $(k).value)) $(k).value = s[k];
+    shown[k] = s[k];
+  }
+}
+async function startScan() {   // a name or note typed but not saved still goes on this scan
+  if ($('scan_name').value !== shown.scan_name || $('note').value !== shown.note) {
+    const r = await post('settings', {scan_name:$('scan_name').value, note:$('note').value});
+    if (!r.ok) return toast(r.message);
+    shown.scan_name = $('scan_name').value; shown.note = $('note').value;
+  }
+  cmd('start');
+}
 async function cmd(c) { const r = await post(c); toast(r.ok ? '' : (r.message || 'Busy')); refresh(); }
 function show(on) { $('modal').style.display = on ? 'flex' : 'none'; }
 function showFmt(on) { $('fmtmodal').style.display = on ? 'flex' : 'none'; }
@@ -229,12 +263,51 @@ function sdStatus(s, busy) {
                              formatting: 'Formatting...',
                              none: 'No card found. If one is in, try pushing it in again, then format.'}[s.sd_state] || '';
   $('sdbtn').disabled = busy || s.sd_state === 'formatting';
+  const cardBusy = busy || s.sd_state !== 'ok';
+  if (cardBusy !== scansBusy) {
+    scansBusy = cardBusy;
+    if ($('sdfmt').open) loadScans();
+  }
   if (s.sd_state === 'not_fat32') $('sdfmt').open = true;
   if (sdFmtAsked && s.sd_state !== 'formatting' && s.sd_format_result) {
     sdFmtAsked = false;
     $('sdmsg').textContent = s.sd_format_result;
     $('sdmsg').style.color = s.sd_state === 'ok' ? 'var(--dim)' : '#f66';
   }
+}
+// Scan list (Settings -> SD card): newest first, each with a delete button.
+const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+let scans = [], delPath = null, scansBusy = false;
+async function loadScans() {
+  const box = $('scanlist');
+  let r;
+  try { r = await (await fetch('/api/scans')).json(); } catch (e) { r = {ok:false, message:'Could not reach the scanner'}; }
+  if (!r.ok) { box.style.color = 'var(--dim)'; box.style.fontSize = '13px'; box.textContent = r.message; return; }
+  scans = r.scans.sort((a, b) => b.time - a.time);
+  box.style.color = ''; box.style.fontSize = '';
+  box.innerHTML = scans.length ? '' : '<div style="color:var(--dim);font-size:13px">No scans on the card</div>';
+  scans.forEach((sc, i) => {
+    const row = document.createElement('div'); row.className = 'scan';
+    const t = sc.time > 1e9 ? new Date(sc.time * 1000).toLocaleString([], {dateStyle:'short', timeStyle:'short'}) : '';
+    row.innerHTML = '<span></span><button class="stop">Delete</button>';
+    row.querySelector('span').innerHTML = '<b></b><small></small>';
+    row.querySelector('b').textContent = sc.path;
+    row.querySelector('small').textContent = [fmtBytes(sc.bytes), t].filter(Boolean).join(' · ');
+    const btn = row.querySelector('button'); btn.disabled = scansBusy;
+    btn.onclick = () => showDel(i);
+    box.appendChild(row);
+  });
+}
+function showDel(i) {
+  delPath = i === null ? null : scans[i].path;
+  if (delPath) { $('delname').textContent = delPath; $('delsize').textContent = fmtBytes(scans[i].bytes); }
+  $('delmodal').style.display = delPath ? 'flex' : 'none';
+}
+async function delScan() {
+  const path = delPath; showDel(null);
+  const r = await post('scans/delete', {path, confirm:true});
+  $('sdmsg').textContent = r.message || ''; $('sdmsg').style.color = r.ok ? 'var(--dim)' : '#f66';
+  loadScans(); refresh();
 }
 let retAsked = false;
 async function setReturns(mode) {
@@ -260,7 +333,7 @@ function retStatus(s, busy) {
 }
 async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
 async function save() {
-  const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value,
+  const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value, note:$('note').value,
                                     rpm:parseFloat($('rpm').value), duration_s:parseInt($('duration_s').value)});
   toast(r.message);
 }
@@ -305,7 +378,21 @@ function updStatus(s) {
   $('updblock').textContent = upd.busy ? '' : (s.update_blocked || '');
   $('updbtn').disabled = upd.busy || !!s.update_blocked;
 }
+// ---- scan presets: edit names and values here. Tapping one saves it, so the scanner's button uses it. ----
+const PRESETS = [
+  {name: 'Quick',    rpm: 4, duration_s: 60},
+  {name: 'Standard', rpm: 4, duration_s: 180},
+  {name: 'Detailed', rpm: 4, duration_s: 300},
+];
+$('presets').innerHTML = PRESETS.map((p, i) =>
+  `<button class="alt" onclick="preset(${i})">${p.name}<small>${p.rpm} RPM · ${p.duration_s >= 60 ? p.duration_s / 60 + ' min' : p.duration_s + ' s'}</small></button>`).join('');
+function markPreset() {   // colour the preset that matches the RPM and duration boxes, if any
+  const r = parseFloat($('rpm').value), d = parseInt($('duration_s').value);
+  [...$('presets').children].forEach((b, i) => b.className = PRESETS[i].rpm === r && PRESETS[i].duration_s === d ? '' : 'alt');
+}
+function preset(i) { $('rpm').value = PRESETS[i].rpm; $('duration_s').value = PRESETS[i].duration_s; turns(); save(); }
 function turns() {
+  markPreset();
   const t = parseFloat($('rpm').value) * parseInt($('duration_s').value) / 60;
   $('turns').textContent = isFinite(t) ? (t < 1 ? `Only ${t.toFixed(2)} turns: less than a full 360°` : '') : '';
 }
@@ -331,6 +418,7 @@ async function refresh() {
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
     $('wifist').textContent = s.home_wifi_state ? `Home WiFi: ${s.home_wifi_state}` : '';
     updStatus(s);
+    follow(s);
     if (!loaded) {
       for (const k of ['project','scan_name','rpm','duration_s','wifi_ssid','sta_ip','sta_gw','sta_mask']) $(k).value = s[k];
       loaded = true; turns();

@@ -2,9 +2,11 @@
 // Producers (lidar receive, scan task, battery) never block: if the ring is
 // full the record is dropped and counted, so a slow card can never stall
 // lidar receive or the motor loop.
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "driver/gpio.h"
@@ -22,7 +24,9 @@
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdkconfig.h"
 #include "sdmmc_cmd.h"
+#include "cJSON.h"
 #include "pcap_frame.h"
+#include "scanpath.h"
 #include "vlp_head.h"
 
 static const char *TAG = "rawlog";
@@ -59,6 +63,7 @@ static uint8_t *s_iobuf;
 static esp_err_t s_sd_err = ESP_ERR_INVALID_STATE;   // last mount result
 static volatile bool s_formatting;
 static volatile bool s_probing;   // sd_watch is mounting or checking the card
+static volatile bool s_deleting;  // the phone is listing or deleting scans
 static char s_format_msg[96];
 static portMUX_TYPE s_fmt_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -284,7 +289,7 @@ static void sd_watch_task(void *arg)
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(SD_WATCH_MS));
         taskENTER_CRITICAL(&s_fmt_mux);
-        bool go = !s_active && !s_formatting;
+        bool go = !s_active && !s_formatting && !s_deleting;
         if (go) s_probing = true;
         taskEXIT_CRITICAL(&s_fmt_mux);
         if (!go) continue;
@@ -339,7 +344,7 @@ esp_err_t rawlog_sd_format(void)
 {
     wait_probe();
     taskENTER_CRITICAL(&s_fmt_mux);
-    bool refuse = s_active || s_formatting || s_probing || scan_busy();
+    bool refuse = s_active || s_formatting || s_probing || s_deleting || scan_busy();
     if (!refuse) s_formatting = true;
     taskEXIT_CRITICAL(&s_fmt_mux);
     if (refuse) return ESP_ERR_INVALID_STATE;
@@ -349,6 +354,166 @@ esp_err_t rawlog_sd_format(void)
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+// ---------- Scan list and delete (phone Settings -> SD card) ----------
+// Only while the card is idle: no scan, no format, no hot-plug probe. Each
+// call holds s_deleting so none of those can start until it is done; a scan
+// that starts meanwhile waits for it (wait_delete in rawlog_start).
+#define SCANS_MAX 300
+
+static void wait_delete(void)
+{
+    for (int i = 0; i < 3000 && s_deleting; i++) vTaskDelay(pdMS_TO_TICKS(10));   // up to 30 s
+}
+
+static bool take_card(void)
+{
+    wait_probe();
+    taskENTER_CRITICAL(&s_fmt_mux);
+    bool refuse = !s_sd_ok || s_active || s_formatting || s_probing || s_deleting || scan_busy();
+    if (!refuse) s_deleting = true;
+    taskEXIT_CRITICAL(&s_fmt_mux);
+    return !refuse;
+}
+
+static bool is_dir(const char *p)
+{
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool is_pcap(const char *name)
+{
+    size_t n = strlen(name);
+    return n > 5 && !strcasecmp(name + n - 5, ".pcap");
+}
+
+// Looks inside one scan folder: total bytes of its plain files and the
+// newest .pcap time. A scan that went past 4 GB is split into several .pcap
+// files in the same folder, so they all count as one scan. Returns the
+// number of .pcap files (0 = not a scan folder).
+static int scan_dir_info(const char *dir, uint64_t *bytes, time_t *newest)
+{
+    int pcaps = 0;
+    *bytes = 0;
+    *newest = 0;
+    char path[200];
+    DIR *d = opendir(dir);
+    struct dirent *fe;
+    while (d && (fe = readdir(d))) {
+        if (strlen(fe->d_name) > 63) continue;
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%.63s", dir, fe->d_name);
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        *bytes += (uint64_t)st.st_size;
+        if (is_pcap(fe->d_name)) {
+            pcaps++;
+            if (st.st_mtime > *newest) *newest = st.st_mtime;
+        }
+    }
+    if (d) closedir(d);
+    return pcaps;
+}
+
+// Adds every <project>/<scan>/ folder that holds a .pcap. Time = when its
+// newest .pcap was last written (card clock, which comes from the phone).
+esp_err_t rawlog_list_scans(cJSON *out)
+{
+    if (!take_card()) return s_sd_ok ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
+    int count = 0;
+    char proj_dir[64], dir[120];
+    DIR *top = opendir(MOUNT);
+    struct dirent *pe;
+    while (top && count < SCANS_MAX && (pe = readdir(top))) {
+        if (!scanpath_part_ok(pe->d_name, strlen(pe->d_name))) continue;
+        snprintf(proj_dir, sizeof(proj_dir), MOUNT "/%.47s", pe->d_name);
+        DIR *proj = is_dir(proj_dir) ? opendir(proj_dir) : NULL;
+        struct dirent *se;
+        while (proj && count < SCANS_MAX && (se = readdir(proj))) {
+            if (!scanpath_part_ok(se->d_name, strlen(se->d_name))) continue;
+            snprintf(dir, sizeof(dir), "%s/%.47s", proj_dir, se->d_name);
+            uint64_t bytes;
+            time_t newest;
+            if (!is_dir(dir) || scan_dir_info(dir, &bytes, &newest) == 0) continue;
+            cJSON *e = cJSON_CreateObject();
+            cJSON_AddStringToObject(e, "path", dir + strlen(MOUNT "/"));
+            cJSON_AddNumberToObject(e, "bytes", (double)bytes);
+            cJSON_AddNumberToObject(e, "time", (double)newest);
+            cJSON_AddItemToArray(out, e);
+            count++;
+        }
+        if (proj) closedir(proj);
+    }
+    if (top) closedir(top);
+    s_deleting = false;
+    return ESP_OK;
+}
+
+// Deletes one scan: rel must be "<project>/<scan>" (scanpath.h) naming a
+// folder that holds at least one .pcap. Only plain files directly inside it
+// are removed (all parts of a split scan, scan.json, ...), then the folder,
+// then the project folder if that leaves it empty. Nothing at the card's
+// root (the calibration file) can be reached.
+#define SCAN_FILES_MAX 64
+static esp_err_t delete_scan_dir(char *dir)
+{
+    uint64_t bytes;
+    time_t newest;
+    if (!is_dir(dir) || scan_dir_info(dir, &bytes, &newest) == 0) return ESP_ERR_NOT_FOUND;
+    // Collect names first, then unlink: no changes while the folder is open.
+    char (*names)[64] = calloc(SCAN_FILES_MAX, sizeof *names);
+    if (!names) return ESP_ERR_NO_MEM;
+    esp_err_t err = ESP_OK;
+    int n = 0;
+    char path[200];
+    struct stat st;
+    DIR *d = opendir(dir);
+    if (!d) err = ESP_FAIL;
+    struct dirent *fe;
+    while (d && (fe = readdir(d))) {
+        if (!strcmp(fe->d_name, ".") || !strcmp(fe->d_name, "..")) continue;
+        if (n == SCAN_FILES_MAX || strlen(fe->d_name) > 63) {
+            err = ESP_FAIL;   // not what a scan folder looks like: leave it alone
+            break;
+        }
+        snprintf(path, sizeof(path), "%s/%.63s", dir, fe->d_name);
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            err = ESP_FAIL;   // a sub-folder: not ours, leave it all alone
+            break;
+        }
+        snprintf(names[n++], sizeof names[0], "%.63s", fe->d_name);
+    }
+    if (d) closedir(d);
+    for (int i = 0; err == ESP_OK && i < n; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        if (unlink(path) != 0) {
+            ESP_LOGE(TAG, "delete %s failed: %d", path, errno);
+            err = ESP_FAIL;
+        }
+    }
+    free(names);
+    if (err == ESP_OK && rmdir(dir) != 0) {
+        ESP_LOGE(TAG, "rmdir %s failed: %d", dir, errno);
+        err = ESP_FAIL;
+    }
+    if (err == ESP_OK) {
+        *strrchr(dir, '/') = 0;
+        rmdir(dir);   // the project folder, only if now empty
+    }
+    return err;
+}
+
+esp_err_t rawlog_delete_scan(const char *rel)
+{
+    if (!scanpath_valid(rel)) return ESP_ERR_INVALID_ARG;
+    if (!take_card()) return s_sd_ok ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
+    char dir[120];
+    snprintf(dir, sizeof(dir), MOUNT "/%.99s", rel);
+    esp_err_t err = delete_scan_dir(dir);
+    if (err == ESP_OK) ESP_LOGW(TAG, "deleted scan %s", rel);
+    s_deleting = false;
+    return err;
 }
 
 const char *rawlog_sd_state(void)
@@ -493,9 +658,10 @@ void rawlog_event(int64_t t_us, uint16_t code, const char *text)
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len)
 {
     wait_probe();
+    wait_delete();
     if (!s_sd_ok) return ESP_ERR_INVALID_STATE;
     taskENTER_CRITICAL(&s_fmt_mux);
-    bool refuse = s_active || s_formatting || s_probing;
+    bool refuse = s_active || s_formatting || s_probing || s_deleting;
     taskEXIT_CRITICAL(&s_fmt_mux);
     if (refuse) return ESP_ERR_INVALID_STATE;
     char p[48], n[48];

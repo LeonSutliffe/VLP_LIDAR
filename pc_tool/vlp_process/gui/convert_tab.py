@@ -17,18 +17,27 @@ from .. import convert
 from .. import mount as mountmod
 from .preview import PreviewPane
 
-COLS = ["Scan", "Project", "Kind", "Turns", "Mount from", "Status", "Output"]
-C_SCAN, C_PROJ, C_KIND, C_TURNS, C_MOUNT, C_STATUS, C_OUT = range(len(COLS))
+COLS = ["Scan", "Project", "Note", "Kind", "Turns", "Mount from", "Status", "Output"]
+C_SCAN, C_PROJ, C_NOTE, C_KIND, C_TURNS, C_MOUNT, C_STATUS, C_OUT = range(len(COLS))
 
 
 # ------------------------------------------------------------------ file pane
 
 class ScanAwareFsModel(QFileSystemModel):
-    """Folders that hold a scan.pcap are shown bold green with '(scan)'."""
+    """Folders that hold a scan.pcap are shown bold green with '(scan)' and the
+    scan's note, if it has one."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._cache: dict[str, bool] = {}
+        self._notes: dict[str, str] = {}
+
+    def note(self, path: str) -> str:
+        v = self._notes.get(path)
+        if v is None:
+            v = convert.scan_note(os.path.join(path, "scan.pcap"))
+            self._notes[path] = v
+        return v
 
     def is_scan_dir(self, path: str) -> bool:
         v = self._cache.get(path)
@@ -43,11 +52,13 @@ class ScanAwareFsModel(QFileSystemModel):
             if path and self.is_scan_dir(path):
                 if role == Qt.ForegroundRole:
                     return QBrush(QColor(40, 150, 60))
-                return super().data(index, role) + "   (scan)"
+                note = self.note(path)
+                return super().data(index, role) + "   (scan)" + (f"  {note}" if note else "")
         return super().data(index, role)
 
     def refresh_marks(self):
         self._cache.clear()
+        self._notes.clear()
 
 
 class FilesPane(QWidget):
@@ -130,8 +141,10 @@ class QueueTable(QTableWidget):
         h = self.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
         h.setSectionResizeMode(C_STATUS, QHeaderView.Interactive)
+        h.setSectionResizeMode(C_NOTE, QHeaderView.Interactive)
         h.setSectionResizeMode(C_OUT, QHeaderView.Stretch)
         self.setColumnWidth(C_STATUS, 360)
+        self.setColumnWidth(C_NOTE, 180)   # full note in the tooltip
         self.setWordWrap(False)
         self.verticalHeader().setVisible(False)
 
@@ -331,6 +344,7 @@ class ConvertTab(QWidget):
                 self.table.insertRow(r)
                 self._set(r, C_SCAN, name)
                 self._set(r, C_PROJ, proj)
+                self._set(r, C_NOTE, convert.scan_note(pcap, hdr))
                 self._set(r, C_KIND, "calibration" if item["calibration"] else "scan",
                           "#7a3db8" if item["calibration"] else None)
                 rpm, dur = hdr.get("rpm"), hdr.get("duration_s")

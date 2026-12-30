@@ -71,6 +71,13 @@ def _safe(text: str) -> str:
     return text or "scan"
 
 
+def scan_note(pcap: str, header: dict | None = None) -> str:
+    """The note typed on the phone for this scan ("" if none): header, else scan.json."""
+    header = header if header is not None else read_header(pcap)
+    note = header.get("note") or (read_summary(pcap) or {}).get("note") or ""
+    return " ".join(str(note).split())   # one line for tables and the file list
+
+
 def scan_names(pcap: str, header: dict | None = None) -> tuple[str, str]:
     """(project, scan name), from the header, else from the folders."""
     header = header if header is not None else read_header(pcap)
