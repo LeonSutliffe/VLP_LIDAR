@@ -78,7 +78,7 @@
     <div id="status">Connecting...</div>
     <div id="detail"></div>
     <div class="bar"><div id="prog"></div></div>
-    <button id="start" onclick="cmd('start')">Start scan</button>
+    <button id="start" onclick="startScan()">Start scan</button>
     <button id="stop" class="stop" onclick="cmd('stop')">Stop</button>
     <button id="cal" class="alt" onclick="cmd('calibrate')">Calibrate (mount offset scan, 30 s)</button>
     <button id="stall" class="alt" onclick="cmd('release_stall')">Release stall</button>
@@ -97,7 +97,8 @@
 
   <div class="card">
     <label>Project name</label><input id="project">
-    <label>Next scan name (blank = date and time)</label><input id="scan_name">
+    <label>Next scan name (blank = date and time; scan number goes in front)</label><input id="scan_name">
+    <label>Note for next scan (saved in the scan file)</label><input id="note" maxlength="127" placeholder="e.g. kitchen, door open">
     <label>Preset</label><div class="row" id="presets"></div>
     <div class="row">
       <div><label>RPM</label><input id="rpm" type="number" step="0.125" min="0.125" max="20"></div>
@@ -227,6 +228,23 @@ async function post(path, body) {
   return r.json();
 }
 function toast(t) { $('toast').textContent = t || ''; }
+// The scanner clears the scan name and note once a scan has used them. Boxes the
+// user hasn't touched follow the scanner, so an old note doesn't linger on the page.
+const shown = {};
+function follow(s) {
+  for (const k of ['scan_name', 'note']) {
+    if (document.activeElement !== $(k) && $(k).value === (shown[k] ?? $(k).value)) $(k).value = s[k];
+    shown[k] = s[k];
+  }
+}
+async function startScan() {   // a name or note typed but not saved still goes on this scan
+  if ($('scan_name').value !== shown.scan_name || $('note').value !== shown.note) {
+    const r = await post('settings', {scan_name:$('scan_name').value, note:$('note').value});
+    if (!r.ok) return toast(r.message);
+    shown.scan_name = $('scan_name').value; shown.note = $('note').value;
+  }
+  cmd('start');
+}
 async function cmd(c) { const r = await post(c); toast(r.ok ? '' : (r.message || 'Busy')); refresh(); }
 function show(on) { $('modal').style.display = on ? 'flex' : 'none'; }
 function showFmt(on) { $('fmtmodal').style.display = on ? 'flex' : 'none'; }
@@ -275,7 +293,10 @@ async function loadScans() {
   let r;
   try { r = await (await fetch('/api/scans')).json(); } catch (e) { r = {ok:false, message:'Could not reach the scanner'}; }
   if (!r.ok) { box.style.color = 'var(--dim)'; box.style.fontSize = '13px'; box.textContent = r.message; return; }
-  scans = r.scans.sort((a, b) => b.time - a.time);
+  // Newest first: by scan number (the NNNN_ at the front of the name), which
+  // is right even when the head had no clock; then by file time.
+  const num = sc => { const m = /\/(\d{4,6})(_|$)/.exec(sc.path); return m ? +m[1] : -1; };
+  scans = r.scans.sort((a, b) => (num(b) - num(a)) || (b.time - a.time));
   box.style.color = ''; box.style.fontSize = '';
   box.innerHTML = scans.length ? '' : '<div style="color:var(--dim);font-size:13px">No scans on the card</div>';
   scans.forEach((sc, i) => {
@@ -325,7 +346,7 @@ function retStatus(s, busy) {
 }
 async function encCal() { show(false); const r = await post('encoder_calibration', {base_disconnected:true}); toast(r.message || ''); }
 async function save() {
-  const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value,
+  const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value, note:$('note').value,
                                     rpm:parseFloat($('rpm').value), duration_s:parseInt($('duration_s').value)});
   toast(r.message);
 }
@@ -395,6 +416,8 @@ async function refresh() {
     const busy = ['checking','starting','scanning','stopping','encoder_calibration'].includes(s.state);
     let head = s.message;
     if (s.state === 'idle') head = s.ready ? 'Ready' : ('Not ready: ' + s.not_ready);
+    const cd = s.state === 'countdown';   // button pressed: Stop cancels, Start skips the wait
+    if (cd) head = `Button pressed: scan starts in ${s.countdown_s} s`;
     $('status').textContent = head;
     const bits = [`${s.lidar_pps} lidar pkt/s`, s.sd_ok ? `SD ${gb(s.sd_free_mb)} free (~${scanLeft(s)})` : 'no SD card'];
     if (s.return_mode === 'dual') bits.push('dual return');
@@ -402,7 +425,7 @@ async function refresh() {
     if (busy) bits.unshift(`${s.head_deg.toFixed(1)}°`);
     $('detail').textContent = bits.join(' · ');
     $('prog').style.width = (busy ? s.progress * 100 : 0) + '%';
-    $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy;
+    $('start').disabled = busy; $('cal').disabled = busy; $('stop').disabled = !busy && !cd;
     $('stall').style.display = s.stalled ? '' : 'none';
     calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy);
     drawLight(s, busy); drawBattery(s);
@@ -410,6 +433,7 @@ async function refresh() {
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
     $('wifist').textContent = s.home_wifi_state ? `Home WiFi: ${s.home_wifi_state}` : '';
     updStatus(s);
+    follow(s);
     if (!loaded) {
       for (const k of ['project','scan_name','rpm','duration_s','wifi_ssid','sta_ip','sta_gw','sta_mask']) $(k).value = s[k];
       loaded = true; turns();
@@ -442,6 +466,7 @@ function statusItems(s, busy) {
               || (s.calibration_scan ? 'Calibration scan' : 'Scanning');
     add('busy', s.state === 'scanning' ? `${what}: ${Math.round(s.progress * 100)}%, head at ${s.head_deg.toFixed(1)}°` : what);
   }
+  if (s.state === 'countdown') add('busy', `Scan starts in ${s.countdown_s} s (press the button or Stop to cancel)`);
   if (s.state === 'fault') add('bad', s.message);
   if (s.state === 'done') {
     if (s.last_result === 'fail') add('bad', 'Last scan failed: ' + s.message);
@@ -488,6 +513,7 @@ function drawLight(s, busy) {
   if (busy) head = s.calibration_scan ? 'Calibration scan' : (s.state === 'encoder_calibration' ? 'Encoder calibration' : 'Scanning');
   else if (s.state === 'fault') head = 'Error';
   else if (s.state === 'done') head = 'Scan finished';
+  else if (s.state === 'countdown') head = 'Starting soon';
   else if (cls === 'bad' || cls === 'busy') head = 'Idle, not ready';
   else head = cls === 'warn' ? 'Idle, ready (see notes)' : 'Idle, ready';
   if (!L.length) L.push({l: 'ok', t: 'Ready to scan'});
@@ -606,12 +632,16 @@ function calResult(r) {
   if (r.at_search_edge) doubtful.push('the answer is at the edge of the search range');
   if (r.plane_rms_after_mm > 30) doubtful.push('flat surfaces still look blurred');
   if (r.planes_used < 2) doubtful.push('only one flat surface found');
+  // First calibration ever starts from "azimuth 0 straight up" (pitch 270);
+  // if another 45-degree choice fitted better, that assumption was wrong.
+  if (r.pitch_guess_is_default === false)
+    doubtful.push(`the puck looks turned to about pitch ${r.pitch_guess_deg}°, not the assumed 270° (front straight up)`);
   const f = v => v.toFixed(2) + '°';
   calShow('result', doubtful.length ? 'Looks doubtful: ' + doubtful.join(', ') + '. Check before accepting.'
                                     : 'Looks good. Accept to use it for every scan from now on.');
   $('calres').innerHTML =
-    `<b>Roll ${f(r.mount_roll_deg)} · Pitch ${f(r.mount_pitch_deg)}</b>` +
-    `<div style="color:var(--dim);font-size:14px;margin-top:4px">Was roll ${f(r.start_roll_deg)}, pitch ${f(r.start_pitch_deg)}` +
+    `<b>Roll ${f(r.mount_roll_deg)} · Pitch ${f(r.mount_pitch_deg)} · Yaw ${f(r.mount_yaw_deg)}</b>` +
+    `<div style="color:var(--dim);font-size:14px;margin-top:4px">Was roll ${f(r.start_roll_deg)}, pitch ${f(r.start_pitch_deg)}, yaw ${f(r.start_yaw_deg)}` +
     (r.start_from_default ? ' (defaults: no earlier calibration)' : '') + '.<br>' +
     `Flat-surface spread ${r.plane_rms_after_mm.toFixed(1)} mm (was ${r.plane_rms_before_mm.toFixed(1)} mm), ` +
     `${r.planes_used} surfaces, ${Math.round(r.points_used / 1000)}k points.</div>`;
@@ -623,10 +653,11 @@ function localIso() {
 async function calAccept() {
   const r = cal.result;
   const rec = Object.assign({}, r.start_mount, {
-    mount_roll_deg: r.mount_roll_deg, mount_pitch_deg: r.mount_pitch_deg, calibrated_at: localIso(),
+    mount_roll_deg: r.mount_roll_deg, mount_pitch_deg: r.mount_pitch_deg, mount_yaw_deg: r.mount_yaw_deg,
+    calibrated_at: localIso(),
     source_scan: cal.dir.split('/').slice(-2).join('/'), solver_version: r.solver_version,
     plane_rms_before_mm: r.plane_rms_before_mm, plane_rms_after_mm: r.plane_rms_after_mm,
-    start_roll_deg: r.start_roll_deg, start_pitch_deg: r.start_pitch_deg,
+    start_roll_deg: r.start_roll_deg, start_pitch_deg: r.start_pitch_deg, start_yaw_deg: r.start_yaw_deg,
     points_used: r.points_used, planes_used: r.planes_used});
   const a = await post('calibration', rec);
   if (!a.ok) { $('calmsg').textContent = a.message || 'Save failed'; return; }

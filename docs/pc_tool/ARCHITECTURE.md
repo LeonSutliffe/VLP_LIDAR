@@ -112,7 +112,9 @@ The origin is the base rotation axis at the mount reference point, Z up
 along the turning axis. Mount values start from rough defaults and the
 calibration scan solves roll and pitch (3.7). The puck's
 nominal orientation on the head is part of `R_mount`; the code defaults to
-the Pi values (roll 90°, pitch 135°, yaw 0°) (see 3.7).
+roll 90°, pitch 270°, yaw 0°: puck on its side, azimuth 0 (its front)
+straight up, cable out the bottom (Leon, 2026-12-30, still to check on the
+scanner; the Pi used pitch 135°) (see 3.7).
 
 ### 3.6 Filters
 
@@ -136,10 +138,18 @@ encoder angle. Dual-return scans keep both returns.
 ### 3.7 Mount values and calibration
 
 **Starting values.** The CAD isn't done, so the GUI has a **mount pitch
-drop-down in 45° steps** (0, 45, 90, 135, 180, 225, 270, 315°; default 135°,
-the Pi value) plus roll (default 90°). These are the rough values used when a
-scan carries no calibration, and the starting guess for the solver. Leon will
-supply the real pitch once the mount is designed.
+drop-down in 45° steps** (0, 45, 90, 135, 180, 225, 270, 315°; default 270°,
+front straight up) plus roll (default 90°). These are the rough values used when a
+scan carries no calibration, and the starting guess for the solver.
+
+**Search parameters.** The solver doesn't search roll and pitch directly:
+it searches two small tilts about the head's own x and y axes on top of
+the start (`R = Rx(a) Ry(b) R_start`) and turns the answer back into
+roll/pitch/yaw. At pitch 270° roll and yaw are the same turn (gimbal lock),
+so a roll/pitch search could not find a sideways tilt of the puck. Away
+from ±90° yaw is put back to its start value; near it, yaw carries the
+sideways tilt, so the numbers can look odd (e.g. roll 0°, yaw 90°) while
+the rotation is right: judge by the flat-surface spread.
 
 **Offsets.** x/y on the head are known to 1–2 mm, so they are fixed values,
 not solved. Along the puck's own spin axis, the puck is centred in its mount

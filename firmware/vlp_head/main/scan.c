@@ -49,6 +49,7 @@ static char s_drv_msg[160];
 static struct {
     vlp_settings_t cfg;
     bool calibration;
+    uint32_t number;          // this scan's number (name prefix + header)
     float rpm;
     uint32_t duration_s;
     int64_t t_start, t_motion, t_stop_req, t_stopped;
@@ -63,6 +64,7 @@ static void set_state(scan_state_t st, const char *msg)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.state = st;
+    if (st != SCAN_COUNTDOWN) s_st.countdown_ms = s_st.countdown_total_ms = 0;
     if (msg) snprintf(s_st.message, sizeof(s_st.message), "%s", msg);
     xSemaphoreGive(s_lock);
     if (msg) ESP_LOGI(TAG, "%s", msg);
@@ -192,21 +194,32 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
     return NULL;
 }
 
-static void make_scan_name(const vlp_settings_t *c, bool calibration, char *out, size_t n)
+// Every scan's name starts with its number, so scans sort in order even
+// when the head has no clock: 0007_20261230_001234, 0007_kitchen,
+// 0007_calibration_20261230_001234, or just 0007 with no clock and no name.
+static void make_scan_name(const vlp_settings_t *c, bool calibration, uint32_t number, char *out, size_t n)
 {
     int64_t now = clock_epoch_s();
-    char stamp[24];
+    char stamp[24] = "";
     if (now) {
         time_t t = (time_t)now;
         struct tm tm;
         gmtime_r(&t, &tm);
-        strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm);
-    } else {
-        snprintf(stamp, sizeof(stamp), "scan_%04u", (unsigned)c->scan_counter + 1);
+        strftime(stamp, sizeof(stamp), "_%Y%m%d_%H%M%S", &tm);
     }
-    if (calibration) snprintf(out, n, "calibration_%s", stamp);
-    else if (c->scan_name[0]) snprintf(out, n, "%s", c->scan_name);
-    else snprintf(out, n, "%s", stamp);
+    if (calibration) snprintf(out, n, "%04u_calibration%s", (unsigned)number, stamp);
+    else if (c->scan_name[0]) snprintf(out, n, "%04u_%.40s", (unsigned)number, c->scan_name);
+    else snprintf(out, n, "%04u%s", (unsigned)number, stamp);
+}
+
+// The next number: one past both the saved counter and the highest number
+// already on the card, so it keeps going up after a settings wipe too.
+static uint32_t next_scan_number(const vlp_settings_t *c)
+{
+    uint32_t last = c->scan_counter;
+    uint32_t on_card = rawlog_highest_scan_number();
+    if (on_card > last) last = on_card;
+    return last + 1;
 }
 
 static char *header_json(const char *name)
@@ -217,7 +230,10 @@ static char *header_json(const char *name)
     cJSON_AddStringToObject(j, "firmware", VLP_FW_VERSION);
     cJSON_AddStringToObject(j, "project", sc.cfg.project);
     cJSON_AddStringToObject(j, "scan_name", name);
+    cJSON_AddNumberToObject(j, "scan_number", sc.number);
     cJSON_AddBoolToObject(j, "calibration", sc.calibration);
+    // The note belongs to the next real scan, so a calibration scan leaves it out and keeps it.
+    if (!sc.calibration && sc.cfg.note[0]) cJSON_AddStringToObject(j, "note", sc.cfg.note);
     cJSON_AddNumberToObject(j, "rpm", sc.rpm);
     cJSON_AddNumberToObject(j, "duration_s", sc.duration_s);
     cJSON_AddNumberToObject(j, "direction", sc.cfg.direction);
@@ -321,9 +337,12 @@ static char *footer_json(const char **result_out)
         add_reason(reasons, "SD write error");
     }
     if (sc.user_stop) add_reason(reasons, "stopped by user");
+    cJSON_AddNumberToObject(j, "scan_number", sc.number);
     cJSON_AddStringToObject(j, "result", result);
     cJSON_AddItemToObject(j, "reasons", reasons);
     cJSON_AddBoolToObject(j, "calibration", sc.calibration);
+    // The note belongs to the next real scan, so a calibration scan leaves it out and keeps it.
+    if (!sc.calibration && sc.cfg.note[0]) cJSON_AddStringToObject(j, "note", sc.cfg.note);
     cJSON_AddNumberToObject(j, "degrees_turned", turned);
     cJSON_AddNumberToObject(j, "seconds", (sc.t_stopped - sc.t_start) / 1e6);
     cJSON_AddNumberToObject(j, "lidar_packets", st.lidar_packets);
@@ -381,12 +400,15 @@ static void finish_scan(void)
 
     vlp_settings_t c;
     settings_get(&c);
-    c.scan_counter++;
+    // scan_counter was already saved when the scan started (begin_scan).
     // The count resets when the PC app writes a new calibration file (see
     // load_calibration_file), not when the calibration scan is taken.
     if (!sc.calibration) {
         c.scans_since_cal++;
-        c.scan_name[0] = 0;   // a typed name is used once
+        // A typed name and note are used once. One typed during the scan is for
+        // the next scan, so only clear what this scan used.
+        if (!strcmp(c.scan_name, sc.cfg.scan_name)) c.scan_name[0] = 0;
+        if (!strcmp(c.note, sc.cfg.note)) c.note[0] = 0;
     }
     settings_set(&c);
 
@@ -440,8 +462,9 @@ static void begin_scan(bool calibration)
         return;
     }
     sc.min_counts = sc.max_counts = sc.last_counts = sc.start_counts;
-    char name[48];
-    make_scan_name(&sc.cfg, calibration, name, sizeof(name));
+    sc.number = next_scan_number(&sc.cfg);
+    char name[64];
+    make_scan_name(&sc.cfg, calibration, sc.number, name, sizeof(name));
     char *hdr = header_json(name);
     esp_err_t err = rawlog_start(sc.cfg.project, name, hdr, sc.dir, sizeof(sc.dir));
     free(hdr);
@@ -449,6 +472,13 @@ static void begin_scan(bool calibration)
         set_state(SCAN_FAULT, "Could not create the scan file");
         return;
     }
+    // Save the number now, not at the end, so a power cut mid-scan can't
+    // hand the same number to the next scan.
+    vlp_settings_t c;
+    settings_get(&c);
+    c.scan_counter = sc.number;
+    settings_set(&c);
+    sc.cfg.scan_counter = sc.number;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.calibration_scan = calibration;
     s_st.progress = 0;
@@ -456,6 +486,36 @@ static void begin_scan(bool calibration)
     xSemaphoreGive(s_lock);
     sc.t_start = esp_timer_get_time();
     set_state(SCAN_SPINUP, calibration ? "Calibration scan running" : "Scanning");
+}
+
+// Start button: run the pre-checks now, so a problem (no SD card, stall...)
+// shows at the press, then wait CONFIG_VLP_BUTTON_DELAY_S so the operator can
+// walk out of the scan. begin_scan() checks again when the wait is over.
+static int64_t s_countdown_end;
+
+static void start_countdown(void)
+{
+    if (CONFIG_VLP_BUTTON_DELAY_S <= 0) {
+        begin_scan(false);
+        return;
+    }
+    vlp_settings_t c;
+    settings_get(&c);
+    set_state(SCAN_PRECHECK, "Checking...");
+    bool stalled;
+    const char *why = precheck(c.rpm, c.duration_s, &stalled);
+    if (why) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_st.stalled = stalled;
+        xSemaphoreGive(s_lock);
+        set_state(SCAN_FAULT, why);
+        return;
+    }
+    s_countdown_end = esp_timer_get_time() + (int64_t)CONFIG_VLP_BUTTON_DELAY_S * 1000000LL;
+    set_state(SCAN_COUNTDOWN, "Starting soon (press the button again to cancel)");
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.countdown_ms = s_st.countdown_total_ms = CONFIG_VLP_BUTTON_DELAY_S * 1000;
+    xSemaphoreGive(s_lock);
 }
 
 static void run_encoder_calibration(void)
@@ -480,6 +540,7 @@ static void scan_task(void *arg)
         tick++;
         int64_t now = esp_timer_get_time();
         scan_state_t st = s_st.state;
+        const scan_state_t st_before = st;
 
         scan_cmd_t cmd;
         while (xQueueReceive(s_cmds, &cmd, 0) == pdTRUE) {
@@ -488,10 +549,16 @@ static void scan_task(void *arg)
             switch (cmd) {
             case CMD_START:
             case CMD_START_CALIBRATION:
-                if (!busy && !s_hold) begin_scan(cmd == CMD_START_CALIBRATION);
+                if (!busy && !s_hold) begin_scan(cmd == CMD_START_CALIBRATION);   // phone: no delay
+                break;
+            case CMD_BUTTON:
+                if (st == SCAN_COUNTDOWN) set_state(SCAN_IDLE, "Start cancelled");
+                else if (!busy && !s_hold) start_countdown();
                 break;
             case CMD_STOP:
-                if (st == SCAN_SPINUP) {
+                if (st == SCAN_COUNTDOWN) {
+                    set_state(SCAN_IDLE, "Start cancelled");
+                } else if (st == SCAN_SPINUP) {
                     // Motor not started yet: just close the file.
                     sc.user_stop = true;
                     rawlog_event(now, EV_USER_STOP, "stop pressed");
@@ -541,8 +608,22 @@ static void scan_task(void *arg)
             }
             st = s_st.state;
         }
+        // A new state from a command: a DONE/FAULT shown before it must not
+        // shorten the 10 s display of the next one.
+        if (st != st_before) done_at = 0;
 
         switch (st) {
+        case SCAN_COUNTDOWN:
+            if (s_hold) {
+                set_state(SCAN_IDLE, "Start cancelled (firmware update)");
+            } else if (now >= s_countdown_end) {
+                begin_scan(false);
+            } else {
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_st.countdown_ms = (uint32_t)((s_countdown_end - now) / 1000);
+                xSemaphoreGive(s_lock);
+            }
+            break;
         case SCAN_SPINUP:
             poll_encoder(true);
             if (now - sc.t_start >= PRE_ROLL_US) {

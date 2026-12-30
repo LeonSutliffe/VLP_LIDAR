@@ -141,7 +141,8 @@ class PreviewPane(QWidget):
             f"({info['turns']} turns) in {info['duration_s']} s",
             f"Return mode: {info['return_mode']}, packets: {info['packets']:,}",
             f"Clock fit: residual {info['clock_fit_residual_us']} µs, drift {info['clock_drift_ppm']} ppm",
-            f"Mount: roll {info['mount']['mount_roll_deg']:.2f}°, pitch {info['mount']['mount_pitch_deg']:.2f}° "
+            f"Mount: roll {info['mount']['mount_roll_deg']:.2f}°, pitch {info['mount']['mount_pitch_deg']:.2f}°, "
+            f"yaw {info['mount']['mount_yaw_deg']:.2f}° "
             f"from {info['mount_source']}",
             f"Head check: {foot.get('result', 'no footer (power lost mid-scan?)')}"
             + (f" ({'; '.join(map(str, foot.get('reasons', [])))})" if foot.get("reasons") else ""),

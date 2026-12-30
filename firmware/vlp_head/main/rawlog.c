@@ -580,6 +580,43 @@ static void next_part(void)
     ESP_LOGI(TAG, "file near 4 GB, continuing in part %u", (unsigned)s_stats.parts);
 }
 
+// Scan number at the front of a folder name ("0007_kitchen" -> 7), 0 if
+// none. 4 to 6 digits only, so an old date-named folder like
+// "20261230_001234" (8 digits) is not taken for scan 20 million.
+static uint32_t leading_number(const char *s)
+{
+    uint32_t v = 0;
+    int i = 0;
+    for (; s[i] >= '0' && s[i] <= '9' && i < 7; i++) v = v * 10 + (uint32_t)(s[i] - '0');
+    return (i >= 4 && i <= 6 && (s[i] == 0 || s[i] == '_')) ? v : 0;
+}
+
+uint32_t rawlog_highest_scan_number(void)
+{
+    wait_probe();
+    if (!s_sd_ok || s_formatting) return 0;
+    uint32_t best = 0;
+    DIR *top = opendir(MOUNT);
+    if (!top) return 0;
+    struct dirent *p;
+    char path[300];
+    while ((p = readdir(top)) != NULL) {
+        if (p->d_type != DT_DIR || p->d_name[0] == '.') continue;
+        snprintf(path, sizeof(path), MOUNT "/%s", p->d_name);
+        DIR *proj = opendir(path);
+        if (!proj) continue;
+        struct dirent *e;
+        while ((e = readdir(proj)) != NULL) {
+            if (e->d_type != DT_DIR) continue;
+            uint32_t v = leading_number(e->d_name);
+            if (v > best) best = v;
+        }
+        closedir(proj);
+    }
+    closedir(top);
+    return best;
+}
+
 static void write_item(const item_hdr_t *h, const uint8_t *payload)
 {
     uint8_t hdr[PCAP_REC_LEN + PCAP_FRAME_HDR_LEN];

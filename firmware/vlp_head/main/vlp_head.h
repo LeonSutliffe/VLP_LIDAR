@@ -13,6 +13,7 @@
 typedef struct {
     char project[48];
     char scan_name[48];        // name for the next scan; cleared after use
+    char note[128];            // free text for the next scan's header; cleared after use
     float rpm;
     uint32_t duration_s;
     uint8_t direction;         // 0 or 1, MKS direction bit
@@ -127,6 +128,8 @@ const char *rawlog_sd_format_result(void);  // last format's message, "" if none
 struct cJSON;
 esp_err_t rawlog_list_scans(struct cJSON *out);   // appends {path, bytes, time}
 esp_err_t rawlog_delete_scan(const char *rel);
+// Highest scan number in any <project>/<NNNN_...> folder on the card, 0 if none.
+uint32_t rawlog_highest_scan_number(void);
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
 // Past ~4 GB the scan continues in scan_002.pcap, scan_003.pcap, ...
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
@@ -143,11 +146,13 @@ esp_err_t rawlog_stop(const char *footer_json, uint32_t timeout_ms);
 typedef enum {
     SCAN_IDLE = 0, SCAN_PRECHECK, SCAN_SPINUP, SCAN_RUNNING, SCAN_SPINDOWN,
     SCAN_DONE, SCAN_FAULT, SCAN_ENCODER_CAL,
+    SCAN_COUNTDOWN,            // button pressed: waiting before the scan starts
 } scan_state_t;
 
 typedef enum {
     CMD_START = 1, CMD_START_CALIBRATION, CMD_STOP, CMD_RELEASE_STALL, CMD_ENCODER_CALIBRATION,
     CMD_DRIVER_READ, CMD_DRIVER_WRITE, CMD_RELOAD_CALIBRATION,
+    CMD_BUTTON,                // short press: start the countdown, or cancel it
 } scan_cmd_t;
 
 typedef struct {
@@ -162,6 +167,8 @@ typedef struct {
     bool stalled;
     bool ready;                // pre-checks would pass right now
     char not_ready_reason[64];
+    uint32_t countdown_ms;     // SCAN_COUNTDOWN: time left before the scan starts
+    uint32_t countdown_total_ms;
 } scan_status_t;
 
 esp_err_t scan_init(void);

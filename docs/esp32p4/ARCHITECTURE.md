@@ -171,15 +171,15 @@ reader plus a parser for port 2370.
 
 One scan = one folder on the SD card:
 `<project>/<scan name>/scan.pcap` + `scan.json` (summary written at close).
-Date and time come from the phone when it connects (or NTP on home WiFi);
-until then the P4 uses a running scan number.
+Every scan name starts with a running scan number (`0007_...`), then the
+date and time from the phone (or NTP on home WiFi) when the clock is set.
 
 ### No phone needed to scan
 
 Settings (project name, scan name, RPM, duration) are saved in NVS the
 moment they are set. After that the phone is optional: pressing the
 onboard button starts the next scan with the saved settings. If no scan
-name was entered, the scan is named by date/time or a running number.
+name was entered, the scan is named by its number plus date/time.
 Losing WiFi mid-scan changes nothing; the scan runs until its time is up.
 
 ### Phone page (kept deliberately small)
