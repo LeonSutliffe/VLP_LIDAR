@@ -112,6 +112,7 @@ static const sd_try_t SD_TRIES[] = {
     {"4-bit 40 MHz", 4, SDMMC_FREQ_HIGHSPEED},
     {"4-bit 20 MHz", 4, SDMMC_FREQ_DEFAULT},
     {"1-bit 20 MHz", 1, SDMMC_FREQ_DEFAULT},
+    {"4-bit 10 MHz", 4, 10000},
 };
 
 static esp_err_t sd_try(const sd_try_t *t, bool format_if_unreadable)
@@ -131,6 +132,46 @@ static esp_err_t sd_try(const sd_try_t *t, bool format_if_unreadable)
     return esp_vfs_fat_sdmmc_mount(MOUNT, &host, &slot, &mcfg, &s_card);
 }
 
+// A card can mount and read fine yet fail big multi-block writes at a bus
+// speed the slot can't carry (Leon's 64 GB card on 2026-12-30: every scan
+// failed with EIO at the first 64 KB flush). So each setup is only kept if
+// a 1 MB test write and read-back works; otherwise the next, slower one is
+// tried.
+#define WTEST_PATH MOUNT "/.vlp_wtest"
+#define WTEST_CHUNK (32 * 1024)
+#define WTEST_CHUNKS 32
+static esp_err_t sd_write_test(void)
+{
+    uint8_t *buf = heap_caps_malloc(WTEST_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!buf) return ESP_ERR_NO_MEM;
+    esp_err_t err = ESP_OK;
+    FILE *f = fopen(WTEST_PATH, "wb");
+    if (!f) err = ESP_FAIL;
+    for (int i = 0; f && err == ESP_OK && i < WTEST_CHUNKS; i++) {
+        memset(buf, (uint8_t)(0xA5 ^ i), WTEST_CHUNK);
+        if (fwrite(buf, 1, WTEST_CHUNK, f) != WTEST_CHUNK) err = ESP_FAIL;
+    }
+    if (f) {
+        if (fflush(f) != 0 || fsync(fileno(f)) != 0) err = ESP_FAIL;
+        fclose(f);
+    }
+    if (err == ESP_OK && (f = fopen(WTEST_PATH, "rb")) != NULL) {
+        for (int i = 0; err == ESP_OK && i < WTEST_CHUNKS; i++) {
+            if (fread(buf, 1, WTEST_CHUNK, f) != WTEST_CHUNK) err = ESP_FAIL;
+            for (int k = 0; err == ESP_OK && k < WTEST_CHUNK; k += 997)
+                if (buf[k] != (uint8_t)(0xA5 ^ i)) err = ESP_ERR_INVALID_CRC;
+        }
+        fclose(f);
+    } else if (err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    int e = errno;
+    unlink(WTEST_PATH);
+    free(buf);
+    if (err != ESP_OK) ESP_LOGW(TAG, "SD write test failed: %s, errno %d (%s)", esp_err_to_name(err), e, strerror(e));
+    return err;
+}
+
 static esp_err_t mount_sd(void)
 {
 #if CONFIG_VLP_SD_PWR_EN_GPIO >= 0
@@ -148,8 +189,15 @@ static esp_err_t mount_sd(void)
     for (size_t i = 0; i < sizeof SD_TRIES / sizeof SD_TRIES[0]; i++) {
         const sd_try_t *t = &SD_TRIES[i];
         err = sd_try(t, false);
+        if (err == ESP_OK && sd_write_test() != ESP_OK) {
+            ESP_LOGW(TAG, "SD card mounts at %s but can't write reliably there; trying slower", t->name);
+            esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+            s_card = NULL;
+            err = ESP_ERR_INVALID_RESPONSE;
+            continue;
+        }
         if (err == ESP_OK) {
-            ESP_LOGI(TAG, "SD card mounted (%s)", t->name);
+            ESP_LOGI(TAG, "SD card mounted (%s, write test ok)", t->name);
             sdmmc_card_print_info(stdout, s_card);
             return ESP_OK;
         }
@@ -269,6 +317,7 @@ static void format_task(void *arg)
     }
     ESP_LOGW(TAG, "%s (%.1f s)", s_format_msg, (esp_timer_get_time() - t0) / 1e6);
     s_sd_ok = mounted;
+    if (mounted) s_need_remount = true;   // re-mount with the write test before the next scan
     s_formatting = false;
     vTaskDelete(NULL);
 }
@@ -354,9 +403,18 @@ static void sd_watch_task(void *arg)
                 // Empty slot (or a card that never answers).
                 if (s_sd_err == ESP_FAIL) ESP_LOGI(TAG, "unusable SD card removed");
                 s_sd_err = err;
+            } else if (err == ESP_OK && s_sd_err == ESP_ERR_INVALID_RESPONSE) {
+                // Same card that failed the write test: don't keep re-testing it.
+                esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+                s_card = NULL;
             } else if (err == ESP_OK) {
-                ESP_LOGI(TAG, "SD card inserted and mounted");
-                sdmmc_card_print_info(stdout, s_card);
+                // Answered: mount properly (with the write test and fallbacks).
+                esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+                s_card = NULL;
+                ESP_LOGI(TAG, "SD card inserted");
+                err = mount_sd();
+                s_sd_err = err;
+                if (err != ESP_OK) goto probed;
                 s_sd_err = ESP_OK;
                 s_sd_ok = true;
                 s_need_remount = false;
@@ -373,6 +431,7 @@ static void sd_watch_task(void *arg)
                 }
             }
         }
+    probed:
         s_probing = false;
         if (changed) scan_command(CMD_RELOAD_CALIBRATION);
     }
