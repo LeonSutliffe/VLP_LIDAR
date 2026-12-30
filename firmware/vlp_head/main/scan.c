@@ -64,6 +64,7 @@ static void set_state(scan_state_t st, const char *msg)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.state = st;
+    if (st != SCAN_COUNTDOWN) s_st.countdown_ms = s_st.countdown_total_ms = 0;
     if (msg) snprintf(s_st.message, sizeof(s_st.message), "%s", msg);
     xSemaphoreGive(s_lock);
     if (msg) ESP_LOGI(TAG, "%s", msg);
@@ -486,6 +487,36 @@ static void begin_scan(bool calibration)
     set_state(SCAN_SPINUP, calibration ? "Calibration scan running" : "Scanning");
 }
 
+// Start button: run the pre-checks now, so a problem (no SD card, stall...)
+// shows at the press, then wait CONFIG_VLP_BUTTON_DELAY_S so the operator can
+// walk out of the scan. begin_scan() checks again when the wait is over.
+static int64_t s_countdown_end;
+
+static void start_countdown(void)
+{
+    if (CONFIG_VLP_BUTTON_DELAY_S <= 0) {
+        begin_scan(false);
+        return;
+    }
+    vlp_settings_t c;
+    settings_get(&c);
+    set_state(SCAN_PRECHECK, "Checking...");
+    bool stalled;
+    const char *why = precheck(c.rpm, c.duration_s, &stalled);
+    if (why) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_st.stalled = stalled;
+        xSemaphoreGive(s_lock);
+        set_state(SCAN_FAULT, why);
+        return;
+    }
+    s_countdown_end = esp_timer_get_time() + (int64_t)CONFIG_VLP_BUTTON_DELAY_S * 1000000LL;
+    set_state(SCAN_COUNTDOWN, "Starting soon (press the button again to cancel)");
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.countdown_ms = s_st.countdown_total_ms = CONFIG_VLP_BUTTON_DELAY_S * 1000;
+    xSemaphoreGive(s_lock);
+}
+
 static void run_encoder_calibration(void)
 {
     set_state(SCAN_ENCODER_CAL, "Encoder calibration running (base disconnected!)");
@@ -508,6 +539,7 @@ static void scan_task(void *arg)
         tick++;
         int64_t now = esp_timer_get_time();
         scan_state_t st = s_st.state;
+        const scan_state_t st_before = st;
 
         scan_cmd_t cmd;
         while (xQueueReceive(s_cmds, &cmd, 0) == pdTRUE) {
@@ -516,10 +548,16 @@ static void scan_task(void *arg)
             switch (cmd) {
             case CMD_START:
             case CMD_START_CALIBRATION:
-                if (!busy && !s_hold) begin_scan(cmd == CMD_START_CALIBRATION);
+                if (!busy && !s_hold) begin_scan(cmd == CMD_START_CALIBRATION);   // phone: no delay
+                break;
+            case CMD_BUTTON:
+                if (st == SCAN_COUNTDOWN) set_state(SCAN_IDLE, "Start cancelled");
+                else if (!busy && !s_hold) start_countdown();
                 break;
             case CMD_STOP:
-                if (st == SCAN_SPINUP) {
+                if (st == SCAN_COUNTDOWN) {
+                    set_state(SCAN_IDLE, "Start cancelled");
+                } else if (st == SCAN_SPINUP) {
                     // Motor not started yet: just close the file.
                     sc.user_stop = true;
                     rawlog_event(now, EV_USER_STOP, "stop pressed");
@@ -569,8 +607,22 @@ static void scan_task(void *arg)
             }
             st = s_st.state;
         }
+        // A new state from a command: a DONE/FAULT shown before it must not
+        // shorten the 10 s display of the next one.
+        if (st != st_before) done_at = 0;
 
         switch (st) {
+        case SCAN_COUNTDOWN:
+            if (s_hold) {
+                set_state(SCAN_IDLE, "Start cancelled (firmware update)");
+            } else if (now >= s_countdown_end) {
+                begin_scan(false);
+            } else {
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_st.countdown_ms = (uint32_t)((s_countdown_end - now) / 1000);
+                xSemaphoreGive(s_lock);
+            }
+            break;
         case SCAN_SPINUP:
             poll_encoder(true);
             if (now - sc.t_start >= PRE_ROLL_US) {

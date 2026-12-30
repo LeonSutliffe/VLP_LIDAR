@@ -176,6 +176,22 @@ static void led_set(int colours)
 #define P_SOLID_GAP  0xFFFE   // on with a short gap each loop
 #define P_TRIPLE     0xA800   // three short blinks, pause
 
+// Countdown after a button press: white flashes whose period shrinks steadily
+// from CD_SLOW_MS to CD_FAST_MS, then solid for the last CD_SOLID_MS.
+#define CD_SLOW_MS  1000.0f
+#define CD_FAST_MS  100.0f
+#define CD_SOLID_MS 500
+
+static bool countdown_on(const scan_status_t *st)
+{
+    if (st->countdown_ms <= CD_SOLID_MS || !st->countdown_total_ms) return true;
+    float T = st->countdown_total_ms;
+    float t = T - st->countdown_ms;                              // ms since the press
+    float p = CD_SLOW_MS - (CD_SLOW_MS - CD_FAST_MS) * t / T;    // current period
+    float flashes = T / (CD_SLOW_MS - CD_FAST_MS) * logf(CD_SLOW_MS / p);   // integral of 1/period
+    return flashes - floorf(flashes) < 0.5f;                     // on first, then off
+}
+
 static void indicator_draw(uint32_t step)
 {
     scan_status_t st;
@@ -183,6 +199,9 @@ static void indicator_draw(uint32_t step)
     uint16_t pat;
     int col;
     switch (st.state) {
+    case SCAN_COUNTDOWN:
+        led_set(countdown_on(&st) ? (R | G | B) : 0);
+        return;
     case SCAN_PRECHECK:
         pat = P_SOLID; col = R | G | B;                         // white
         break;
@@ -248,8 +267,10 @@ static void indicator_init(void)
 }
 
 // ---------- task: button, indicator, battery ----------
-// Short press (released before the long-press time) starts a scan; holding
-// it for the long-press time releases a motor stall instead.
+// Short press (released before the long-press time) starts the countdown to
+// a scan, or cancels it; holding it for the long-press time releases a motor
+// stall instead. 25 ms loop so the countdown flashes stay smooth.
+#define IO_TICK_MS 25
 static void io_task(void *arg)
 {
     int stable = 1, count = 0;
@@ -257,20 +278,20 @@ static void io_task(void *arg)
     bool long_done = false;
     uint32_t tick = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(IO_TICK_MS));
         tick++;
         int lvl = gpio_get_level(CONFIG_VLP_BUTTON_GPIO);
         int64_t now = esp_timer_get_time();
         if (lvl != stable) {
-            if (++count >= 2) {          // 100 ms stable
+            if (++count >= 100 / IO_TICK_MS) {   // 100 ms stable
                 stable = lvl;
                 count = 0;
                 if (stable == 0) {
                     pressed_at = now;
                     long_done = false;
                 } else if (pressed_at && !long_done) {
-                    ESP_LOGI(TAG, "button: start scan");
-                    scan_command(CMD_START);
+                    ESP_LOGI(TAG, "button: start countdown / cancel");
+                    scan_command(CMD_BUTTON);
                 }
             }
         } else {
@@ -282,10 +303,10 @@ static void io_task(void *arg)
             ESP_LOGI(TAG, "button held: release stall");
             scan_command(CMD_RELEASE_STALL);
         }
-        if (tick % 2 == 0) indicator_draw(tick / 2);   // 100 ms steps
-        if (tick % 10 == 0) {
+        indicator_draw((uint32_t)(now / 100000));   // patterns in 100 ms steps
+        if (tick % (500 / IO_TICK_MS) == 0) {
             battery_sample();
-            if (rawlog_active() && tick % 200 == 0) {
+            if (rawlog_active() && tick % (10000 / IO_TICK_MS) == 0) {
                 uint32_t mv = s_batt_mv;
                 rawlog_record(esp_timer_get_time(), REC_BATTERY, &mv, 4);
             }
