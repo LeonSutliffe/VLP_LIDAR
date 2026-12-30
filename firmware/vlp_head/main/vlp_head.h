@@ -108,6 +108,7 @@ typedef struct {
     uint32_t dropped;          // ring buffer full
     uint32_t sd_stalls;        // writes slower than 200 ms
     uint64_t bytes;
+    uint32_t parts;            // scan.pcap + scan_002.pcap ... (FAT32 4 GB limit)
     bool write_error;
 } rawlog_stats_t;
 
@@ -121,6 +122,7 @@ esp_err_t rawlog_sd_format(void);
 const char *rawlog_sd_state(void);          // ok | not_fat32 | none | formatting
 const char *rawlog_sd_format_result(void);  // last format's message, "" if none
 // Opens <project>/<name>/scan.pcap (name made unique), writes the header record.
+// Past ~4 GB the scan continues in scan_002.pcap, scan_003.pcap, ...
 esp_err_t rawlog_start(const char *project, const char *name, const char *header_json, char *dir_out, size_t dir_len);
 bool rawlog_active(void);
 // Queue one UDP payload for the file. t_us = esp_timer time.

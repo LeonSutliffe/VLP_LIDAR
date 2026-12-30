@@ -11,7 +11,7 @@ import numpy as np
 
 from . import __version__, calib, pipeline, records
 from . import mount as mountmod
-from .pcapio import read_udp_records
+from .pcapio import read_udp_records, scan_parts
 
 FORMATS = ("pcd", "e57", "laz")
 REPORT_FILE = "process_report.json"
@@ -24,6 +24,10 @@ def find_scans(path: str, max_depth: int = 6) -> list[str]:
     """scan.pcap paths under path (a .pcap file, a scan folder, or any parent)."""
     path = os.path.abspath(path)
     if os.path.isfile(path):
+        # A later part (scan_002.pcap ...) stands for its whole scan.
+        first = os.path.join(os.path.dirname(path), "scan.pcap")
+        if os.path.isfile(first) and path in scan_parts(first)[1:]:
+            return [first]
         return [path] if path.lower().endswith(".pcap") else []
     direct = os.path.join(path, "scan.pcap")
     if os.path.isfile(direct):

@@ -33,6 +33,10 @@ static const char *TAG = "rawlog";
 #define CTRL_CLOSE 0xFFFF
 #define FSYNC_EVERY_US 2000000
 #define STALL_US 200000
+// FAT32 files stop at 4 GiB - 1, so a long scan carries on in scan_002.pcap,
+// scan_003.pcap, ... (each a complete pcap). Single return reaches this after
+// ~70 min, dual after ~35 min. The PC app reads the parts as one scan.
+#define PART_MAX_BYTES 4000000000ULL
 
 typedef struct {
     int64_t t_us;
@@ -55,6 +59,7 @@ static int64_t s_last_lidar_t;
 static SemaphoreHandle_t s_closed;
 static char *s_footer;
 static uint8_t *s_iobuf;
+static uint64_t s_part_bytes;   // bytes in the open part file
 
 static esp_err_t s_sd_err = ESP_ERR_INVALID_STATE;   // last mount result
 static volatile bool s_formatting;
@@ -378,9 +383,45 @@ static bool exists(const char *p)
     return stat(p, &st) == 0;
 }
 
+// Opens <scan dir>/scan.pcap (part 1) or scan_NNN.pcap and writes the pcap
+// global header.
+static FILE *open_part(uint32_t part)
+{
+    char path[160];
+    if (part <= 1) snprintf(path, sizeof(path), "%s/scan.pcap", s_dir);
+    else snprintf(path, sizeof(path), "%s/scan_%03u.pcap", s_dir, (unsigned)part);
+    FILE *f = fopen(path, "wb");
+    if (!f) return NULL;
+    setvbuf(f, (char *)s_iobuf, _IOFBF, 64 * 1024);
+    uint8_t g[PCAP_GLOBAL_LEN];
+    pcap_global_header(g);
+    fwrite(g, 1, sizeof(g), f);
+    s_part_bytes = sizeof(g);
+    return f;
+}
+
+static void next_part(void)
+{
+    fflush(s_file);
+    fsync(fileno(s_file));
+    fclose(s_file);
+    s_file = open_part(s_stats.parts + 1);
+    if (!s_file) {
+        ESP_LOGE(TAG, "could not open part %u: %d", (unsigned)(s_stats.parts + 1), errno);
+        s_stats.write_error = true;
+        return;
+    }
+    s_stats.parts++;
+    ESP_LOGI(TAG, "file near 4 GB, continuing in part %u", (unsigned)s_stats.parts);
+}
+
 static void write_item(const item_hdr_t *h, const uint8_t *payload)
 {
     uint8_t hdr[PCAP_REC_LEN + PCAP_FRAME_HDR_LEN];
+    if (s_part_bytes + sizeof(hdr) + h->len > PART_MAX_BYTES) {
+        next_part();
+        if (!s_file) return;
+    }
     uint64_t ts = (uint64_t)(h->t_us + s_epoch_offset_us);
     uint32_t dst = h->dport == HEAD_PORT ? h->src_ip : s_dst_ip;
     pcap_udp_headers(hdr, ts, h->src_ip, dst, h->sport, h->dport, h->len);
@@ -390,6 +431,7 @@ static void write_item(const item_hdr_t *h, const uint8_t *payload)
     }
     if (esp_timer_get_time() - t0 > STALL_US) s_stats.sd_stalls++;
     s_stats.bytes += sizeof(hdr) + h->len;
+    s_part_bytes += sizeof(hdr) + h->len;
     if (h->dport == 2368) {
         s_stats.lidar_packets++;
         if (s_last_lidar_t) {
@@ -404,10 +446,12 @@ static void write_item(const item_hdr_t *h, const uint8_t *payload)
 
 static void close_file(void)
 {
-    fflush(s_file);
-    fsync(fileno(s_file));
-    fclose(s_file);
-    s_file = NULL;
+    if (s_file) {   // NULL if a new part could not be opened
+        fflush(s_file);
+        fsync(fileno(s_file));
+        fclose(s_file);
+        s_file = NULL;
+    }
     if (s_footer) {
         char path[160];
         snprintf(path, sizeof(path), "%s/scan.json", s_dir);
@@ -434,7 +478,7 @@ static void writer_task(void *arg)
             memcpy(&h, it, sizeof(h));
             if (h.dport == CTRL_CLOSE) {
                 vRingbufferReturnItem(s_ring, it);
-                if (s_file) close_file();
+                close_file();
                 xSemaphoreGive(s_closed);
                 continue;
             }
@@ -509,22 +553,17 @@ esp_err_t rawlog_start(const char *project, const char *name, const char *header
         ESP_LOGE(TAG, "mkdir %s failed: %d", s_dir, errno);
         return ESP_FAIL;
     }
-    char path[160];
-    snprintf(path, sizeof(path), "%s/scan.pcap", s_dir);
-    s_file = fopen(path, "wb");
+    s_file = open_part(1);
     if (!s_file) return ESP_FAIL;
-    setvbuf(s_file, (char *)s_iobuf, _IOFBF, 64 * 1024);
-    uint8_t g[PCAP_GLOBAL_LEN];
-    pcap_global_header(g);
-    fwrite(g, 1, sizeof(g), s_file);
     memset(&s_stats, 0, sizeof(s_stats));
+    s_stats.parts = 1;
     s_last_lidar_t = 0;
     s_epoch_offset_us = clock_epoch_offset_us();
     s_dst_ip = ipaddr_addr(CONFIG_VLP_ETH_IP);
     if (dir_out) snprintf(dir_out, dir_len, "%s", s_dir);
     s_active = true;
     rawlog_record(esp_timer_get_time(), REC_HEADER, header_json, strlen(header_json));
-    ESP_LOGI(TAG, "recording to %s", path);
+    ESP_LOGI(TAG, "recording to %s/scan.pcap", s_dir);
     return ESP_OK;
 }
 

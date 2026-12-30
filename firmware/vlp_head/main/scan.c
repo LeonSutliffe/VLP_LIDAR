@@ -332,6 +332,7 @@ static char *footer_json(const char **result_out)
     cJSON_AddNumberToObject(j, "dropped_records", st.dropped);
     cJSON_AddNumberToObject(j, "sd_stalls", st.sd_stalls);
     cJSON_AddNumberToObject(j, "bytes", (double)st.bytes);
+    cJSON_AddNumberToObject(j, "files", st.parts);   // scan.pcap + scan_002.pcap ...
     cJSON_AddNumberToObject(j, "encoder_samples", sc.enc_samples);
     cJSON_AddNumberToObject(j, "encoder_errors", sc.enc_errors);
     cJSON_AddNumberToObject(j, "battery_mv_end", battery_mv());
