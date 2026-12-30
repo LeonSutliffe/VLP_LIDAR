@@ -63,7 +63,7 @@ requested, 4 motor stopped, 5 user stop, 10 warning, 11 fault.
   "epoch_offset_us": 1765015500000000,
   "start_counts": 123456,
   "scans_since_calibration": 3,
-  "mount": { "mount_roll_deg": 90.0, "mount_pitch_deg": 135.0, "...": "..." }
+  "mount": { "mount_roll_deg": 90.0, "mount_pitch_deg": 270.0, "...": "..." }
 }
 ```
 

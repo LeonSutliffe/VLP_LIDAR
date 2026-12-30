@@ -11,6 +11,8 @@ _DEFAULTS = {
     "formats": "pcd,laz",
     "roll_deg": mountmod.DEFAULT_MOUNT["mount_roll_deg"],
     "pitch_deg": mountmod.DEFAULT_MOUNT["mount_pitch_deg"],
+    # no control for it: set by "Use solved pitch/roll as app default"
+    "yaw_deg": mountmod.DEFAULT_MOUNT["mount_yaw_deg"],
     "x_mm": 0.0, "y_mm": 0.0, "z_mm": 0.0,
     "browse_dir": "",
     "repo_dir": "",
@@ -47,4 +49,4 @@ class Settings:
         """Mount values used when a scan carries no calibration."""
         return {"mount_x": self.get("x_mm") / 1000.0, "mount_y": self.get("y_mm") / 1000.0,
                 "mount_z": self.get("z_mm") / 1000.0, "mount_roll_deg": self.get("roll_deg"),
-                "mount_pitch_deg": self.get("pitch_deg"), "mount_yaw_deg": 0.0}
+                "mount_pitch_deg": self.get("pitch_deg"), "mount_yaw_deg": self.get("yaw_deg")}

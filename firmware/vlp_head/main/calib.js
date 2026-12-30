@@ -1,7 +1,7 @@
 // Mount calibration in the phone's browser: a JavaScript port of the PC
 // app's solver (pc_tool/vlp_process/calib.py + the decode/transform steps it
 // relies on). The head sends a thinned copy of the calibration scan
-// (main/calstream.h); this works out the puck's roll and pitch on the head.
+// (main/calstream.h); this works out the puck's roll, pitch (and yaw) on the head.
 //
 // Runs as a Web Worker from the phone page (served by the head at /calib.js,
 // no internet needed). Also loads in Node for the tests
@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  const SOLVER_VERSION = 'vlp_head-phone-calib-1';
+  const SOLVER_VERSION = 'vlp_head-phone-calib-2';
 
   // ---- VLP-16 (vlp16.py) ----
   const PACKET_LEN = 1206, BLOCKS = 12, SEQ_US = 55.296, FIRING_US = 2.304, BLOCK_US = 2 * SEQ_US;
@@ -31,11 +31,11 @@
 
   // ---- mount.py ----
   const KEYS = ['mount_x', 'mount_y', 'mount_z', 'mount_roll_deg', 'mount_pitch_deg', 'mount_yaw_deg'];
-  const DEFAULT_MOUNT = {mount_x: 0, mount_y: 0, mount_z: 0, mount_roll_deg: 90, mount_pitch_deg: 135, mount_yaw_deg: 0};
+  const DEFAULT_MOUNT = {mount_x: 0, mount_y: 0, mount_z: 0, mount_roll_deg: 90, mount_pitch_deg: 270, mount_yaw_deg: 0};
   const PITCH_CHOICES_DEG = [0, 45, 90, 135, 180, 225, 270, 315];
 
   // ---- calib.py ----
-  const SEARCH_DEG = 25.0, COARSE_STEP_DEG = 2.5, VOXEL_M = 0.05;
+  const SEARCH_DEG = 25.0, COARSE_STEP_DEG = 2.5, VOXEL_M = 0.05, HEADING_KEEP_COS = 0.2;
   const MAX_POINTS = 400000, COARSE_POINTS = 120000;
 
   const D2R = Math.PI / 180;
@@ -145,6 +145,44 @@
             -sp, cp * sr, cp * cr];
   }
 
+  function mul3(A, B) {
+    const C = new Array(9);
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++)
+        C[3 * i + j] = A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j];
+    return C;
+  }
+
+  // The starting rotation tilted by a about head x, then b about head y
+  // (calib.py corrected): R = Rx(a) Ry(b) R0.
+  function corrected(R0, aDeg, bDeg) {
+    const ca = Math.cos(aDeg * D2R), sa = Math.sin(aDeg * D2R);
+    const cb = Math.cos(bDeg * D2R), sb = Math.sin(bDeg * D2R);
+    const RxRy = [cb, 0, sb, sa * sb, ca, -sa * cb, -ca * sb, sa, ca * cb];
+    return mul3(RxRy, R0);
+  }
+
+  // Rotation -> [roll, pitch, yaw] in degrees, the triple closest to near
+  // (calib.py to_euler_deg).
+  function toEuler(R, near) {
+    const nearTurn = (a, ref) => a - 360 * Math.round((a - ref) / 360);
+    const pitch = Math.asin(Math.max(-1, Math.min(1, -R[6])));
+    let roll, yaw;
+    if (Math.hypot(R[7], R[8]) < 1e-9) {
+      const sp = -R[6];
+      yaw = near[2] * D2R;
+      roll = (yaw - Math.atan2(-R[1], R[4])) / sp;
+    } else {
+      roll = Math.atan2(R[7], R[8]);
+      yaw = Math.atan2(R[3], R[0]);
+    }
+    const a = [roll / D2R, pitch / D2R, yaw / D2R];
+    const b = [a[0] + 180, 180 - a[1], a[2] + 180];
+    const cands = [a, b].map(c => c.map((v, i) => nearTurn(v, near[i])));
+    const dist = c => c.reduce((s, v, i) => s + Math.abs(v - near[i]), 0);
+    return dist(cands[0]) <= dist(cands[1]) ? cands[0] : cands[1];
+  }
+
   // Symmetric 3x3 (a00,a01,a02,a11,a12,a22) -> smallest eigenvalue + vector (Jacobi).
   function smallestEig(a00, a01, a02, a11, a12, a22) {
     const A = [[a00, a01, a02], [a01, a11, a12], [a02, a12, a22]];
@@ -210,8 +248,7 @@
   }
 
   // Sensor -> world for the whole cloud, into cl.wx/wy/wz (calib.py _to_world).
-  function toWorld(cl, m, roll, pitch) {
-    const R = eulerZYX(roll, pitch, m.mount_yaw_deg);
+  function toWorld(cl, m, R) {
     const tx = m.mount_x, ty = m.mount_y, tz = m.mount_z;
     for (let i = 0; i < cl.n; i++) {
       const px = cl.x[i], py = cl.y[i], pz = cl.z[i] + OPTICAL_OFFSET_M;
@@ -389,79 +426,95 @@
     const ps = subset(pts, choice(rand, pts.n, opts.maxPoints || MAX_POINTS));
     const cps = subset(ps, choice(rand, ps.n, COARSE_POINTS));
     const count = voxelCounter(cps.n);
-    const score = (r, p, vox) => { toWorld(cps, m, r, p); return count(cps, vox || VOXEL_M); };
+    const Rstart = eulerZYX(m.mount_roll_deg, m.mount_pitch_deg, m.mount_yaw_deg);
+    const scoreR = (R, vox) => { toWorld(cps, m, R); return count(cps, vox || VOXEL_M); };
 
     let r0 = m.mount_roll_deg, p0 = m.mount_pitch_deg;
+    const y0 = m.mount_yaw_deg;
     // No earlier calibration: try the rough 45-degree pitch choices first
-    // (on the PC this is the app's pitch drop-down).
+    // (on the PC this is the app's pitch drop-down). The default goes first,
+    // so it wins a tie.
     if (start.fromDefault) {
       let bestV = Infinity;
-      for (const p of PITCH_CHOICES_DEG) {
-        const v = score(r0, p);
+      const choices = [p0].concat(PITCH_CHOICES_DEG.filter(p => p !== p0));
+      for (const p of choices) {
+        const v = scoreR(eulerZYX(r0, p, y0));
         if (v < bestV) { bestV = v; p0 = p; }
       }
       out.pitch_guess_deg = p0;
+      out.pitch_guess_is_default = p0 === m.mount_pitch_deg;
     }
+    const R0 = eulerZYX(r0, p0, y0);
+    const near = [r0, p0, y0];
+    // Search over small tilts about the head's x and y (calib.py): roll and
+    // pitch themselves can't find a sideways tilt when azimuth 0 points up.
+    const score = (x, vox) => scoreR(corrected(R0, x[0], x[1]), vox);
 
     // 1. coarse grid on voxel occupancy
-    const beforeVox = score(m.mount_roll_deg, m.mount_pitch_deg);
-    let best = [score(r0, p0), r0, p0];
+    const beforeVox = scoreR(Rstart);
+    let best = [score([0, 0]), 0, 0];
     const nsteps = Math.round(2 * SEARCH_DEG / COARSE_STEP_DEG) + 1;
-    for (let a = 0; a < nsteps; a++) {
-      const dr = -SEARCH_DEG + a * COARSE_STEP_DEG;
-      for (let b = 0; b < nsteps; b++) {
-        const dp = -SEARCH_DEG + b * COARSE_STEP_DEG;
-        const v = score(r0 + dr, p0 + dp);
-        if (v < best[0]) best = [v, r0 + dr, p0 + dp];
+    for (let i = 0; i < nsteps; i++) {
+      const da = -SEARCH_DEG + i * COARSE_STEP_DEG;
+      for (let j = 0; j < nsteps; j++) {
+        const db = -SEARCH_DEG + j * COARSE_STEP_DEG;
+        const v = score([da, db]);
+        if (v < best[0]) best = [v, da, db];
       }
-      say(0.05 + 0.55 * (a + 1) / nsteps, 'coarse search');
+      say(0.05 + 0.55 * (i + 1) / nsteps, 'coarse search');
     }
-    let cs = compassSearch(x => score(x[0], x[1], 0.02), [best[1], best[2]], [1, 1], 0.05);
-    let roll = cs.x[0], pitch = cs.x[1];
+    let cs = compassSearch(x => score(x, 0.02), [best[1], best[2]], [1, 1], 0.05);
+    let x = cs.x;
 
     // 2. fine: planes seen across the widest range of head angles. Planes
     //    picked at the coarse answer can hold a few stray points near
     //    corners, so pick them again at the refined answer and refine once
     //    more (the PC solver stops after the first pass).
-    out.coarse_roll_deg = roll; out.coarse_pitch_deg = pitch;
+    const coarse = toEuler(corrected(R0, x[0], x[1]), near);
+    out.coarse_roll_deg = coarse[0]; out.coarse_pitch_deg = coarse[1];
     let beforeRms = null, nPlanes = 0;
     for (let pass = 0; pass < 2; pass++) {
       say(pass ? 0.85 : 0.65, 'fitting planes');
-      toWorld(ps, m, roll, pitch);
+      toWorld(ps, m, corrected(R0, x[0], x[1]));
       let planes = findPlanes(ps, rand);
       if (!planes.length) { out.error = 'no flat surface found; calibrate in a room with flat walls and floor'; return out; }
       const wide = planes.filter(ix => ptp(ps.hdeg, ix) > 90);
       planes = (wide.length ? wide : planes).sort((a, b) => b.length - a.length).slice(0, 3);
       const sets = planes.map(ix => subset(ps, ix.length <= 20000 ? ix : Array.from(choice(rand, ix.length, 20000), k => ix[k])));
-      const planeObj = x => {
+      const planeObjR = R => {
         let s = 0;
         for (const cl of sets) {
-          toWorld(cl, m, x[0], x[1]);
+          toWorld(cl, m, R);
           s += cl.n < 10 ? Infinity : planeFit(cl.wx, cl.wy, cl.wz, null, 0).rms;
         }
         return s / sets.length;
       };
-      if (pass === 0) beforeRms = planeObj([m.mount_roll_deg, m.mount_pitch_deg]);
+      if (pass === 0) beforeRms = planeObjR(Rstart);
       say(pass ? 0.95 : 0.8, 'refining');
-      cs = compassSearch(planeObj, [roll, pitch], [pass ? 0.1 : 0.5, pass ? 0.1 : 0.5], 0.002);
-      roll = cs.x[0]; pitch = cs.x[1];
+      cs = compassSearch(v => planeObjR(corrected(R0, v[0], v[1])), x, [pass ? 0.1 : 0.5, pass ? 0.1 : 0.5], 0.002);
+      x = cs.x;
       nPlanes = sets.length;
     }
+    let [roll, pitch, yaw] = toEuler(corrected(R0, x[0], x[1]), near);
+    // Away from pitch +-90 a stray turn about the head's z is all yaw and
+    // only turns the whole cloud: give yaw back its starting value (calib.py).
+    if (Math.abs(Math.cos(pitch * D2R)) > HEADING_KEEP_COS) yaw = y0;
     say(1.0, 'done');
     return Object.assign(out, {
       success: true,
-      mount_roll_deg: roll, mount_pitch_deg: pitch,
-      start_roll_deg: m.mount_roll_deg, start_pitch_deg: m.mount_pitch_deg,
+      mount_roll_deg: roll, mount_pitch_deg: pitch, mount_yaw_deg: yaw,
+      tilt_x_deg: x[0], tilt_y_deg: x[1],
+      start_roll_deg: m.mount_roll_deg, start_pitch_deg: m.mount_pitch_deg, start_yaw_deg: m.mount_yaw_deg,
       plane_rms_before_mm: Math.round(beforeRms * 100000) / 100,
       plane_rms_after_mm: Math.round(cs.best * 100000) / 100,
       voxels_before: beforeVox, voxels_after: best[0],
       planes_used: nPlanes, points_used: ps.n,
       // solution at the edge of the search window = probably not found
-      at_search_edge: Math.abs(roll - r0) > SEARCH_DEG - 1 || Math.abs(pitch - p0) > SEARCH_DEG - 1,
+      at_search_edge: Math.abs(x[0]) > SEARCH_DEG - 1 || Math.abs(x[1]) > SEARCH_DEG - 1,
     });
   }
 
-  const api = {solve, parseStream, decode, startMount, cleanMount, eulerZYX, smallestEig,
+  const api = {solve, parseStream, decode, startMount, cleanMount, eulerZYX, corrected, toEuler, smallestEig,
                SOLVER_VERSION, KEYS, DEFAULT_MOUNT, BOTTOM_CUT_START_DEG, BOTTOM_CUT_END_DEG, OPTICAL_OFFSET_M};
 
   if (typeof module !== 'undefined' && module.exports) {

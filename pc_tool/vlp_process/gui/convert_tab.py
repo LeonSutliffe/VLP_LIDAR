@@ -433,6 +433,7 @@ class ConvertTab(QWidget):
         self.pitch.addItem(f"{p:.2f}°", p)
         self.pitch.setCurrentIndex(self.pitch.count() - 1)
         self.roll.setValue(float(rec["mount_roll_deg"]))
+        self.settings.set("yaw_deg", float(rec.get("mount_yaw_deg", 0.0)))
 
     # -------------------------------------------------------------- running
     def _formats(self):
@@ -547,7 +548,8 @@ class ConvertTab(QWidget):
             if rep.get("kind") == "calibration":
                 c = rep["calibration"]
                 if c.get("success"):
-                    self._set(r, C_STATUS, f"solved: roll {c['mount_roll_deg']:.2f}°, pitch {c['mount_pitch_deg']:.2f}° "
+                    self._set(r, C_STATUS, f"solved: roll {c['mount_roll_deg']:.2f}°, pitch {c['mount_pitch_deg']:.2f}°, "
+                              f"yaw {c['mount_yaw_deg']:.2f}° "
                               f"(walls {c['plane_rms_before_mm']:.0f} → {c['plane_rms_after_mm']:.1f} mm)", "#2a8a3a")
                     self._set(r, C_OUT, "right-click: write to SD card / stamp scans")
                 else:

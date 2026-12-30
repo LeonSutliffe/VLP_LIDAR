@@ -126,3 +126,44 @@ def test_phone_constants_match_pc_app(tmp_path):
     # the bottom cut must be the same on the phone and the PC
     assert c["BOTTOM_CUT_START_DEG"] == filters.BOTTOM_CUT_START_DEG
     assert c["BOTTOM_CUT_END_DEG"] == filters.BOTTOM_CUT_END_DEG
+
+
+def _rot_err_deg(m1, m2):
+    import numpy as np
+    r = lambda m: transform.euler_zyx_matrix(*np.radians([m["mount_roll_deg"], m["mount_pitch_deg"], m["mount_yaw_deg"]]))
+    c = (np.trace(r(m1).T @ r(m2)) - 1) / 2
+    return float(np.degrees(np.arccos(min(1.0, c))))
+
+
+def _front_up_tilted():
+    """Azimuth 0 straight up (pitch 270, Leon 2026-12-30) with the puck's
+    spin axis tipped 2 deg sideways: roll and yaw turn about the same axis
+    here, so the old roll/pitch search could not find this tilt at all."""
+    import numpy as np
+    from vlp_process.calib import _rx, _ry, to_euler_deg
+    r = _rx(np.radians(2.0)) @ _ry(np.radians(1.0)) @ transform.euler_zyx_matrix(*np.radians([90.0, 270.0, 0.0]))
+    roll, pitch, yaw = to_euler_deg(r, (90.0, 270.0, 0.0))
+    return dict(TRUE, mount_roll_deg=roll, mount_pitch_deg=pitch, mount_yaw_deg=yaw)
+
+
+@needs_tools
+def test_phone_solver_front_up_first_calibration(tmp_path, dump_tool):
+    truth = _front_up_tilted()
+    p = str(tmp_path / "scan.pcap")
+    sim.generate(p, rpm=6.0, duration_s=10.0, mount=truth, header_extra={"calibration": True})
+    js = _js(_stream(dump_tool, p, str(tmp_path / "cal.bin"), 7))
+    assert js["success"], js
+    assert js["start_from_default"] and js["pitch_guess_deg"] == 270 and js["pitch_guess_is_default"]
+    assert abs(js["mount_pitch_deg"] - truth["mount_pitch_deg"]) < 0.1, js
+    assert _rot_err_deg(js, truth) < 0.1, js
+    assert not js["at_search_edge"] and js["plane_rms_after_mm"] < 10
+
+
+def test_pc_solver_front_up(tmp_path):
+    truth = _front_up_tilted()
+    p = str(tmp_path / "scan.pcap")
+    sim.generate(p, rpm=6.0, duration_s=10.0, mount=truth, header_extra={"calibration": True})
+    r = calib.solve(pipeline.load(p), dict(TRUE, **{k: mount.DEFAULT_MOUNT[k] for k in
+                                                   ("mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg")}))
+    assert r["success"], r
+    assert _rot_err_deg(r, truth) < 0.1, r

@@ -527,12 +527,16 @@ function calResult(r) {
   if (r.at_search_edge) doubtful.push('the answer is at the edge of the search range');
   if (r.plane_rms_after_mm > 30) doubtful.push('flat surfaces still look blurred');
   if (r.planes_used < 2) doubtful.push('only one flat surface found');
+  // First calibration ever starts from "azimuth 0 straight up" (pitch 270);
+  // if another 45-degree choice fitted better, that assumption was wrong.
+  if (r.pitch_guess_is_default === false)
+    doubtful.push(`the puck looks turned to about pitch ${r.pitch_guess_deg}°, not the assumed 270° (front straight up)`);
   const f = v => v.toFixed(2) + '°';
   calShow('result', doubtful.length ? 'Looks doubtful: ' + doubtful.join(', ') + '. Check before accepting.'
                                     : 'Looks good. Accept to use it for every scan from now on.');
   $('calres').innerHTML =
-    `<b>Roll ${f(r.mount_roll_deg)} · Pitch ${f(r.mount_pitch_deg)}</b>` +
-    `<div style="color:var(--dim);font-size:14px;margin-top:4px">Was roll ${f(r.start_roll_deg)}, pitch ${f(r.start_pitch_deg)}` +
+    `<b>Roll ${f(r.mount_roll_deg)} · Pitch ${f(r.mount_pitch_deg)} · Yaw ${f(r.mount_yaw_deg)}</b>` +
+    `<div style="color:var(--dim);font-size:14px;margin-top:4px">Was roll ${f(r.start_roll_deg)}, pitch ${f(r.start_pitch_deg)}, yaw ${f(r.start_yaw_deg)}` +
     (r.start_from_default ? ' (defaults: no earlier calibration)' : '') + '.<br>' +
     `Flat-surface spread ${r.plane_rms_after_mm.toFixed(1)} mm (was ${r.plane_rms_before_mm.toFixed(1)} mm), ` +
     `${r.planes_used} surfaces, ${Math.round(r.points_used / 1000)}k points.</div>`;
@@ -544,10 +548,11 @@ function localIso() {
 async function calAccept() {
   const r = cal.result;
   const rec = Object.assign({}, r.start_mount, {
-    mount_roll_deg: r.mount_roll_deg, mount_pitch_deg: r.mount_pitch_deg, calibrated_at: localIso(),
+    mount_roll_deg: r.mount_roll_deg, mount_pitch_deg: r.mount_pitch_deg, mount_yaw_deg: r.mount_yaw_deg,
+    calibrated_at: localIso(),
     source_scan: cal.dir.split('/').slice(-2).join('/'), solver_version: r.solver_version,
     plane_rms_before_mm: r.plane_rms_before_mm, plane_rms_after_mm: r.plane_rms_after_mm,
-    start_roll_deg: r.start_roll_deg, start_pitch_deg: r.start_pitch_deg,
+    start_roll_deg: r.start_roll_deg, start_pitch_deg: r.start_pitch_deg, start_yaw_deg: r.start_yaw_deg,
     points_used: r.points_used, planes_used: r.planes_used});
   const a = await post('calibration', rec);
   if (!a.ok) { $('calmsg').textContent = a.message || 'Save failed'; return; }

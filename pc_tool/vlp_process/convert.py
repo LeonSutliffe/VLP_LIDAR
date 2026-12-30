@@ -175,7 +175,7 @@ def convert(pcap: str, targets: dict, app_mount: dict | None = None, progress=No
         result = calib.solve(scan, start, progress=lambda f, t="": say(0.05 + 0.9 * f, t))
         report.update({"kind": "calibration", "calibration": result})
         if result["success"]:
-            solved = dict(start, mount_roll_deg=result["mount_roll_deg"], mount_pitch_deg=result["mount_pitch_deg"])
+            solved = dict(start, **{k: result[k] for k in ("mount_roll_deg", "mount_pitch_deg", "mount_yaw_deg")})
             rec = mountmod.calibration_record(solved, os.path.basename(scan_dir) or pcap, extra={
                 "plane_rms_before_mm": result["plane_rms_before_mm"],
                 "plane_rms_after_mm": result["plane_rms_after_mm"]})
