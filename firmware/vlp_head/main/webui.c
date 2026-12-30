@@ -568,8 +568,10 @@ static esp_err_t h_sd_selftest(httpd_req_t *r)
     cJSON *j = read_body(r);
     cJSON *mb = j ? cJSON_GetObjectItem(j, "mb") : NULL;
     uint32_t n = cJSON_IsNumber(mb) ? (uint32_t)mb->valuedouble : 200;
+    cJSON *bus = j ? cJSON_GetObjectItem(j, "bus") : NULL;
+    int b = cJSON_IsNumber(bus) ? (int)bus->valuedouble : -1;
     cJSON_Delete(j);
-    esp_err_t err = rawlog_sd_selftest(n);
+    esp_err_t err = rawlog_sd_selftest(n, b);
     return ok(r, err, err == ESP_OK ? "SD write test started" : "Not now (no card, or scanning/formatting)");
 }
 

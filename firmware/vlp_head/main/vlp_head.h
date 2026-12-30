@@ -139,7 +139,7 @@ uint64_t rawlog_sd_total_bytes(void);
 // Phone Settings -> "Format SD card": wipes the card to FAT32 in the
 // background (keeps vlp_calibration.json). Refused while scanning.
 esp_err_t rawlog_sd_format(void);
-esp_err_t rawlog_sd_selftest(uint32_t mb);   // background write test, result in rawlog_sd_selftest_result()
+esp_err_t rawlog_sd_selftest(uint32_t mb, int bus);   // bus = SD_TRIES index to re-mount with (-1 keep)   // background write test, result in rawlog_sd_selftest_result()
 const char *rawlog_sd_selftest_result(void);
 const char *rawlog_sd_bus(void);            // e.g. "4-bit 40 MHz"
 const char *rawlog_sd_state(void);          // ok | not_fat32 | none | formatting

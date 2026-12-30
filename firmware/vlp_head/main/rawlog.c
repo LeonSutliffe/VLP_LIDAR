@@ -447,9 +447,26 @@ static void sd_watch_task(void *arg)
 static volatile bool s_selftest;
 static char s_selftest_msg[128];
 static uint32_t s_selftest_mb;
+static int s_selftest_bus = -1;   // SD_TRIES index to re-mount with first, -1 = keep
 
 static void selftest_task(void *arg)
 {
+    if (s_selftest_bus >= 0 && s_selftest_bus < (int)(sizeof SD_TRIES / sizeof SD_TRIES[0])) {
+        s_sd_ok = false;
+        if (s_card) esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+        s_card = NULL;
+        esp_err_t me = sd_try(&SD_TRIES[s_selftest_bus], false);
+        s_sd_ok = me == ESP_OK;
+        s_sd_err = me;
+        s_bus = SD_TRIES[s_selftest_bus].name;
+        ESP_LOGW(TAG, "self-test: re-mounted at %s: %s", s_bus, esp_err_to_name(me));
+        if (me != ESP_OK) {
+            snprintf(s_selftest_msg, sizeof s_selftest_msg, "FAILED: could not mount at %s (%s)", s_bus, esp_err_to_name(me));
+            s_selftest = false;
+            s_formatting = false;
+            vTaskDelete(NULL);
+        }
+    }
     const char *path = MOUNT "/.vlp_selftest";
     uint8_t *rec = heap_caps_malloc(1264, MALLOC_CAP_SPIRAM);
     FILE *f = rec ? fopen(path, "wb") : NULL;
@@ -492,7 +509,7 @@ static void selftest_task(void *arg)
     vTaskDelete(NULL);
 }
 
-esp_err_t rawlog_sd_selftest(uint32_t mb)
+esp_err_t rawlog_sd_selftest(uint32_t mb, int bus)
 {
     wait_probe();
     taskENTER_CRITICAL(&s_fmt_mux);
@@ -501,6 +518,7 @@ esp_err_t rawlog_sd_selftest(uint32_t mb)
     taskEXIT_CRITICAL(&s_fmt_mux);
     if (refuse) return ESP_ERR_INVALID_STATE;
     s_selftest_mb = mb < 1 ? 1 : mb > 4000 ? 4000 : mb;
+    s_selftest_bus = bus;
     snprintf(s_selftest_msg, sizeof s_selftest_msg, "running (%u MB)", (unsigned)s_selftest_mb);
     if (xTaskCreatePinnedToCore(selftest_task, "sdselftest", 6144, NULL, 5, NULL, 0) != pdPASS) {
         s_selftest = false;
