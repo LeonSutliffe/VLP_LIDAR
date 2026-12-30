@@ -204,12 +204,13 @@ static const char *precheck(float rpm, uint32_t duration_s, bool *stalled_out)
     }
     uint64_t need = (uint64_t)duration_s * 2000000ULL + 50000000ULL;   // ~2 MB/s worst case
     if (rawlog_sd_free_bytes() < need) return "SD card is full";
-    uint8_t hw, fw[3];
-    bool cal;
-    if (mks_read_version(&hw, fw, &cal) != ESP_OK) return "Motor driver not answering";
-    if (!s_microstep && mks_read_microstep(&s_microstep) != ESP_OK) return "Motor driver not answering";
+    // No version read (0x40) here: Leon's SERVO42D never answers it, while
+    // config (0x47), stall (0x3E) and position (0x31) all work. The stall
+    // read below is the "driver is there" check.
+    if (!s_microstep && mks_read_microstep(&s_microstep) != ESP_OK)
+        return "Motor driver not answering (settings read)";
     bool stalled = false;
-    if (mks_read_stall(&stalled) != ESP_OK) return "Motor driver not answering";
+    if (mks_read_stall(&stalled) != ESP_OK) return "Motor driver not answering (stall read)";
     if (stalled) {
         *stalled_out = true;
         return "Motor stalled: release stall first";
@@ -484,7 +485,7 @@ static void begin_scan(bool calibration)
     set_state(SCAN_PRECHECK, "Checking...");
     puck_wake();   // spins up a resting puck while the rest is checked
     if (motor_hold() != ESP_OK) {
-        set_state(SCAN_FAULT, "Motor driver not answering");
+        set_state(SCAN_FAULT, "Motor driver not answering (switching the motor on)");
         return;
     }
     bool stalled;
@@ -510,7 +511,7 @@ static void begin_scan(bool calibration)
 static void open_scan(bool calibration)
 {
     if (mks_read_cumulative(&sc.start_counts, NULL, NULL) != ESP_OK) {
-        set_state(SCAN_FAULT, "Motor driver not answering");
+        set_state(SCAN_FAULT, "Motor driver not answering (position read)");
         return;
     }
     sc.min_counts = sc.max_counts = sc.last_counts = sc.start_counts;
