@@ -533,6 +533,41 @@ static esp_err_t h_sd_format(httpd_req_t *r)
                      : err == ESP_ERR_INVALID_STATE ? "Not while scanning" : "Could not start the format");
 }
 
+// GET /api/scans: Settings -> SD card scan list.
+// POST /api/scans/delete {"path":"<project>/<scan>","confirm":true}: deletes
+// that one scan folder (rawlog.c checks the name and that it is a real scan).
+static const char *card_msg(esp_err_t err)
+{
+    return err == ESP_ERR_INVALID_STATE ? "Not while scanning or formatting"
+         : err == ESP_ERR_NOT_FOUND ? "No SD card" : "Could not read the SD card";
+}
+
+static esp_err_t h_scans(httpd_req_t *r)
+{
+    cJSON *j = cJSON_CreateObject();
+    cJSON *list = cJSON_AddArrayToObject(j, "scans");
+    esp_err_t err = rawlog_list_scans(list);
+    cJSON_AddBoolToObject(j, "ok", err == ESP_OK);
+    if (err != ESP_OK) cJSON_AddStringToObject(j, "message", card_msg(err));
+    return send_json(r, j);
+}
+
+static esp_err_t h_scan_delete(httpd_req_t *r)
+{
+    cJSON *j = read_body(r);
+    cJSON *p = j ? cJSON_GetObjectItem(j, "path") : NULL;
+    bool confirmed = j && cJSON_IsTrue(cJSON_GetObjectItem(j, "confirm"));
+    char rel[100] = "";
+    if (cJSON_IsString(p)) snprintf(rel, sizeof(rel), "%s", p->valuestring);
+    cJSON_Delete(j);
+    if (!confirmed) return ok(r, ESP_ERR_INVALID_ARG, "Confirm the delete first");
+    esp_err_t err = rawlog_delete_scan(rel);
+    return ok(r, err, err == ESP_OK ? "Scan deleted"
+                     : err == ESP_ERR_INVALID_ARG ? "Not a scan name"
+                     : err == ESP_ERR_NOT_FOUND ? "That scan is not on the card"
+                     : err == ESP_ERR_INVALID_STATE ? card_msg(err) : "Could not delete all of it");
+}
+
 // POST /api/return_mode {"mode":"strongest"|"dual"|"last"}: Settings ->
 // Lidar return mode. Starts the change and replies at once; the page follows
 // return_mode_changing / return_mode_result in /api/status.
@@ -719,7 +754,7 @@ esp_err_t webui_init(void)
     if (wifi_err != ESP_OK) ESP_LOGE(TAG, "WiFi failed to start (%s); the button still works", esp_err_to_name(wifi_err));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     // Sockets: the server's own two, the lidar's and the hotspot DNS take 4,
     // one spare. Phone sign-in checks open several connections at once, so
     // the oldest idle one is closed when they run out.
@@ -743,6 +778,8 @@ esp_err_t webui_init(void)
         {.uri = "/api/time", .method = HTTP_POST, .handler = h_time},
         {.uri = "/api/battery_calibrate", .method = HTTP_POST, .handler = h_battery_cal},
         {.uri = "/api/sd_format", .method = HTTP_POST, .handler = h_sd_format},
+        {.uri = "/api/scans", .method = HTTP_GET, .handler = h_scans},
+        {.uri = "/api/scans/delete", .method = HTTP_POST, .handler = h_scan_delete},
         {.uri = "/api/return_mode", .method = HTTP_POST, .handler = h_return_mode},
         {.uri = "/api/start", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_START},
         {.uri = "/api/stop", .method = HTTP_POST, .handler = h_cmd, .user_ctx = (void *)CMD_STOP},
