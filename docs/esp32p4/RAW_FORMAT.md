@@ -4,8 +4,17 @@ One scan = one folder on the SD card:
 
 ```
 /sdcard/<project>/<scan name>/scan.pcap
+/sdcard/<project>/<scan name>/scan_002.pcap  only past ~4 GB, then scan_003.pcap ...
 /sdcard/<project>/<scan name>/scan.json     summary, written when the scan closes
 ```
+
+FAT32 files stop at 4 GiB, so near 4 GB (4,000,000,000 bytes) the scanner
+closes scan.pcap and carries on in `scan_002.pcap`, then `scan_003.pcap` and so
+on. Each part is a complete pcap with its own global header; records run on
+without a gap. The header record is only in scan.pcap and the footer only in
+the last part. Readers join the parts in number order (the PC app does this
+when given scan.pcap). Single return reaches 4 GB after about 70 minutes,
+dual after about 35. scan.json's `files` says how many parts were written.
 
 ## scan.pcap
 

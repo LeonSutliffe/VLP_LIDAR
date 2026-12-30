@@ -638,6 +638,8 @@ static esp_err_t h_cal_data(httpd_req_t *r)
     uint32_t step = packets ? (packets + target - 1) / target : 20;
     if (step < 1) step = 1;
 
+    // A calibration scan is a fixed 30 s (~30 MB), so it is always the one
+    // file scan.pcap: the scan_002.pcap... split only starts near 4 GB.
     char path[160];
     snprintf(path, sizeof(path), "%s/scan.pcap", dir);
     FILE *f = fopen(path, "rb");
