@@ -10,7 +10,7 @@ import json
 import os
 import sys
 
-from . import __version__, convert, pipeline
+from . import __version__, bumpcheck, convert, pipeline
 
 
 def main(argv=None) -> int:
@@ -61,6 +61,8 @@ def main(argv=None) -> int:
             st = rep["stats"]
             print(f"{st['points']} points, {st['turns']} turns, mount from {rep['mount_source']}, {rep['seconds']} s")
             print(convert.level_summary(rep.get("level")))
+            if not st.get("bump_check", {}).get("moved"):
+                print(bumpcheck.summary(st.get("bump_check")))
         if "warning" in rep:
             print("note: " + rep["warning"], file=sys.stderr)
     return rc

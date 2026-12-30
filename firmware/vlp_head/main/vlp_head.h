@@ -39,6 +39,10 @@ esp_err_t settings_init(void);
 void settings_get(vlp_settings_t *out);
 esp_err_t settings_set(const vlp_settings_t *in);   // validates + saves to NVS
 bool settings_fresh(void);   // nothing saved on this board yet (new or wiped)
+// Recent projects for the phone's picker: names scans were saved under, newest first.
+#define RECENT_PROJECTS_MAX 8
+void settings_note_project(const char *project);    // call when a scan starts
+int settings_recent_projects(char out[][48], int max);
 
 // Wall clock from the phone. 0 until set.
 void clock_set_epoch_us(int64_t epoch_us);

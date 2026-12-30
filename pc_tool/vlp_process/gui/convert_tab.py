@@ -517,6 +517,11 @@ class ConvertTab(QWidget):
         if self.running < 0:
             self.go.setText("Convert")
             self.proc = None
+            bumped, self._bumped = getattr(self, "_bumped", []), []
+            if bumped:
+                QMessageBox.warning(self, "Tripod moved",
+                                    "The scanner moved partway through:\n\n" + "\n".join(bumped)
+                                    + "\n\nThese clouds mix two positions (doubled walls). Hover the status for details.")
             return
         r, it = self.running, self.items[self.running]
         targets = {} if it["calibration"] else self._targets(it)
@@ -582,11 +587,21 @@ class ConvertTab(QWidget):
                     self._set(r, C_STATUS, "calibration failed: " + c.get("error", "?"), "#c0392b")
             else:
                 st = rep["stats"]
+                bc = st.get("bump_check") or {}
                 lv = rep.get("level")
-                self._set(r, C_STATUS, f"done: {st['points']:,} points, {st['turns']} turns, {rep['seconds']} s"
-                          + (", " + convert.level_summary(lv) if lv is not None else "")
-                          + ("  (no footer)" if rep.get("warning") else ""),
-                          "#2a8a3a" if lv is None or lv.get("found") else "#b07000")
+                text = (f"done: {st['points']:,} points, {st['turns']} turns, {rep['seconds']} s"
+                        + (", " + convert.level_summary(lv) if lv is not None else ""))
+                if rep.get("footer") is None:
+                    text += "  (no footer)"
+                if bc.get("moved"):
+                    text = (f"⚠ tripod moved: {bc['shift_mm']:.0f} mm, {bc['rotation_deg']:.2f}° between first "
+                            f"and last turn  |  " + text)
+                colour = "#d35400" if bc.get("moved") else ("#2a8a3a" if lv is None or lv.get("found") else "#b07000")
+                self._set(r, C_STATUS, text, colour)
+                self.table.item(r, C_STATUS).setToolTip(_bump_tooltip(bc))
+                if bc.get("moved"):
+                    self._bumped = getattr(self, "_bumped", []) + [
+                        f"{os.path.basename(os.path.dirname(it['pcap']))}: {bc['shift_mm']:.0f} mm, {bc['rotation_deg']:.2f}°"]
                 self._set(r, C_TURNS, st["turns"])
                 self._set(r, C_OUT, "  ".join(os.path.basename(p) for p in rep["outputs"].values()))
         elif msg.get("type") == "error":
@@ -612,3 +627,22 @@ class ConvertTab(QWidget):
             self.proc.kill()
             self.proc.waitForFinished(2000)
         self.preview.shutdown()
+
+
+def _bump_tooltip(bc: dict) -> str:
+    """Details of the tripod bump check for the status cell's tooltip."""
+    from .. import bumpcheck
+    if not bc:
+        return ""
+    lines = ["Bump check (first turn vs last turn)", bumpcheck.summary(bc)]
+    if bc.get("checked"):
+        x, y, z = bc["shift_xyz_mm"]
+        lines += [f"moved x {x:+.1f}  y {y:+.1f}  z {z:+.1f} mm",
+                  f"tilt {bc['tilt_deg']:.3f}°, twist {bc['twist_deg']:.3f}°",
+                  f"fit after lining up: {bc['fit_after_mm']:.1f} mm on {bc['points_compared']:,} points",
+                  f"warns above {bc['warn_at']['shift_mm']:.0f} mm or {bc['warn_at']['rotation_deg']:.2f}°"]
+        if bc.get("moved"):
+            lines.append("The cloud mixes two scanner positions: expect doubled walls. Rescan if it matters.")
+    if bc.get("note") and bc.get("checked"):
+        lines.append(bc["note"])
+    return "\n".join(lines)

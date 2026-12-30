@@ -2,7 +2,8 @@
 // Phone Settings -> SD card -> Settings backup. Lets a wiped or replaced P4
 // get every setting back in one tap. Holds the saved settings (WiFi and
 // hotspot passwords included: Leon wants a restore to bring back
-// everything), the battery correction and the MKS driver's own settings.
+// everything), the recent projects list, the battery correction and the
+// MKS driver's own settings.
 // The next scan's name and note, and the calibration counters, are left out:
 // they belong to the moment, and the calibration file on the card already
 // sets the counters right.
@@ -114,6 +115,10 @@ static esp_err_t write_backup(bool quiet, bool force, char *msg, size_t msg_len)
         return ESP_OK;
     }
     cJSON_AddNumberToObject(s, "scan_counter", c.scan_counter);
+    char recent[RECENT_PROJECTS_MAX][48];
+    int nrec = settings_recent_projects(recent, RECENT_PROJECTS_MAX);
+    cJSON *ra = cJSON_AddArrayToObject(s, "recent_projects");
+    for (int i = 0; i < nrec; i++) cJSON_AddItemToArray(ra, cJSON_CreateString(recent[i]));
 
     // Driver settings live in the MKS. If it doesn't answer (unplugged, or
     // busy), keep whatever the last backup had for it.
@@ -245,6 +250,12 @@ esp_err_t backup_restore(char *msg, size_t msg_len, bool *restart)
         return err;
     }
     if (get_num(s, "battery_trim", &d) && d > 0) battery_set_trim((uint32_t)d);
+    // Recent projects, oldest first so the newest ends up at the top.
+    cJSON *ra = cJSON_GetObjectItem(s, "recent_projects");
+    for (int i = cJSON_GetArraySize(ra) - 1; cJSON_IsArray(ra) && i >= 0; i--) {
+        cJSON *p = cJSON_GetArrayItem(ra, i);
+        if (cJSON_IsString(p)) settings_note_project(p->valuestring);
+    }
 
     // Motor driver: written only where it differs, so an unchanged MKS isn't
     // touched. A missing or silent driver doesn't stop the rest.
