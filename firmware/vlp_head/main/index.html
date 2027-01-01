@@ -466,9 +466,8 @@ function motorStatus(s) {
   $('mksonly').style.display = s.motor === 'brushless' ? 'none' : '';
   $('ddtnote').style.display = s.motor === 'brushless' ? '' : 'none';
   $('accbox').style.display = s.motor === 'brushless' ? 'none' : '';
-  // The brushless motor only takes whole RPM.
-  const whole = s.motor === 'brushless';
-  $('rpm').step = whole ? '1' : '0.125'; $('rpm').min = whole ? '1' : '0.125';
+  // Smallest RPM step: 0.1 (DDSM210-type brushless), 1 (DDSM115-type), 0.125 (stepper).
+  if (s.rpm_step) { $('rpm').step = String(s.rpm_step); $('rpm').min = String(s.rpm_step); }
 }
 async function save() {
   const r = await post('settings', {project:$('project').value, scan_name:$('scan_name').value, note:$('note').value,
@@ -574,7 +573,8 @@ async function refresh() {
     $('stall').style.display = s.stalled ? '' : 'none';
     motorStatus(s); calCheck(s, busy); sdStatus(s, busy); retStatus(s, busy); idleStatus(s); bkStatus(s);
     drawLight(s, busy); drawBattery(s);
-    $('fw').textContent = `Firmware ${s.firmware} (${s.build})` + (s.update_note ? ` · ${s.update_note}` : '') +
+    $('fw').textContent = `Firmware ${s.firmware} (${s.build})` +
+                          (s.motor && s.motor !== 'none' ? ` · motor: ${s.motor}${s.motor_protocol && s.motor !== 'stepper' ? ' (' + s.motor_protocol.toUpperCase() + ' protocol)' : ''}, encoder: ${s.encoder}` : '') + (s.update_note ? ` · ${s.update_note}` : '') +
                           (s.home_wifi_ip ? ` · home WiFi ${s.home_wifi_ip}` : '');
     $('wifist').textContent = s.home_wifi_state ? `Home WiFi: ${s.home_wifi_state}` : '';
     updStatus(s);

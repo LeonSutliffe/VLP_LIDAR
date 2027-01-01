@@ -345,6 +345,8 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "mks_ok", st.mks_ok);   // = a motor is answering (either kind)
     // Which motor and head encoder were found, and how the encoder is doing.
     cJSON_AddStringToObject(j, "motor", motor_name());          // brushless / stepper / none
+    cJSON_AddStringToObject(j, "motor_protocol", motor_protocol());   // ddsm210 / ddsm115 / mks
+    cJSON_AddNumberToObject(j, "rpm_step", motor_rpm_step());
     cJSON_AddStringToObject(j, "encoder", headenc_name());      // mt6835 / mks / motor / none
     {
         static const char *CAL[] = {"none", "running", "failed", "ok"};
@@ -457,7 +459,7 @@ static esp_err_t h_settings(httpd_req_t *r)
     if (err == ESP_OK) backup_auto(false);
     return ok(r, err, err == ESP_OK ? (ap_changed ? "Saved. Restart the scanner, then join the hotspot with the new password."
                                        : wifi_changed ? "Saved. Restart the scanner to join the new WiFi." : "Saved")
-                                    : "RPM must be 0.125-20, duration 5-600 s (10 min max)");
+                                    : "RPM must be 0.1-20, duration 5-600 s (10 min max)");
 }
 
 static esp_err_t h_driver_get(httpd_req_t *r)

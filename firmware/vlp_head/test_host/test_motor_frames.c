@@ -9,27 +9,49 @@ int main(void)
 {
     // CRC-8/MAXIM check value.
     assert(ddt_crc8((const uint8_t *)"123456789", 9) == 0xA1);
-    // Drive 50 rpm and -50 rpm (Waveshare examples: 0x0032 / 0xFFCE).
-    uint8_t f[10];
-    ddt_build_drive(f, 1, 50, 0, 0);
-    assert(f[0] == 1 && f[1] == 0x64 && f[2] == 0x00 && f[3] == 0x32 && f[9] == ddt_crc8(f, 9));
-    ddt_build_drive(f, 1, -50, 100, DDT_BRAKE);
-    assert(f[2] == 0xFF && f[3] == 0xCE && f[6] == 100 && f[7] == 0xFF);
-    // Reply decode: id 1, velocity mode, current -2, 4 rpm, angle 16384, no fault.
-    uint8_t r[10] = {1, 2, 0xFF, 0xFE, 0x00, 0x04, 0x40, 0x00, 0x00, 0};
-    r[9] = ddt_crc8(r, 9);
+    uint8_t f[10], r[10];
     ddt_feedback_t fb;
-    assert(ddt_parse(r, 1, 0, &fb) == 0);
-    assert(fb.mode == 2 && fb.current == -2 && fb.rpm == 4 && fb.angle == 16384 && fb.fault == 0);
-    assert(ddt_parse(r, 2, 0, &fb) == -1);
-    r[9] ^= 1;
-    assert(ddt_parse(r, 1, 0, &fb) == -2);
-    // Query reply: temp 31 °C in byte 6, 8-bit angle in byte 7.
-    uint8_t q[10] = {1, 2, 0, 0, 0, 0, 31, 128, DDT_FAULT_STALL, 0};
+    // DDSM115/M0602C drive: whole rpm (Waveshare: 50 rpm = 0x0032, -50 = 0xFFCE).
+    ddt_build_drive(f, DDT_PROTO_115, 1, ddt_rpm_to_wire(DDT_PROTO_115, 50), 0, 0);
+    assert(f[0] == 1 && f[1] == 0x64 && f[2] == 0x00 && f[3] == 0x32 && f[4] == 0 && f[9] == ddt_crc8(f, 9));
+    ddt_build_drive(f, DDT_PROTO_115, 1, -50, 100, DDT_BRAKE);
+    assert(f[2] == 0xFF && f[3] == 0xCE && f[6] == 100 && f[7] == 0xFF);
+    // DDSM210 drive: 0.1 rpm units (wiki: 0x0032 = 5 rpm), feedback codes speed + position.
+    assert(ddt_rpm_to_wire(DDT_PROTO_210, 5.0f) == 0x32 && ddt_rpm_to_wire(DDT_PROTO_210, -4.3f) == -43);
+    ddt_build_drive(f, DDT_PROTO_210, 1, 0x32, 0, 0);
+    assert(f[2] == 0 && f[3] == 0x32 && f[4] == 1 && f[5] == 3 && f[9] == ddt_crc8(f, 9));
+    // DDSM115 drive reply: id 1, velocity mode, current -2, 4 rpm, angle 16384 (of 32768), no fault.
+    uint8_t ra[10] = {1, 2, 0xFF, 0xFE, 0x00, 0x04, 0x40, 0x00, 0x00, 0};
+    ra[9] = ddt_crc8(ra, 9);
+    assert(ddt_parse(ra, DDT_PROTO_115, 1, DDT_CMD_DRIVE, &fb) == 0);
+    assert(fb.mode == 2 && fb.current == -2 && fb.speed_wire == 4 && fb.angle == 32768 && fb.has_angle);
+    assert(ddt_parse(ra, DDT_PROTO_115, 2, DDT_CMD_DRIVE, &fb) == -1);
+    ra[9] ^= 1;
+    assert(ddt_parse(ra, DDT_PROTO_115, 1, DDT_CMD_DRIVE, &fb) == -2);
+    // DDSM210 0x74 reply: 3 laps, position 0x4000 (a quarter turn), no error.
+    uint8_t q[10] = {1, 0x74, 0, 0, 0, 3, 0x40, 0x00, 0, 0};
     q[9] = ddt_crc8(q, 9);
-    assert(ddt_parse(q, 1, 1, &fb) == 0 && fb.temp_c == 31 && fb.angle == 128 && fb.fault == DDT_FAULT_STALL);
-    ddt_build_mode(f, 1, DDT_MODE_CURRENT);
+    assert(ddt_detect(q, 1) == DDT_PROTO_210);
+    assert(ddt_parse(q, DDT_PROTO_210, 1, DDT_CMD_QUERY, &fb) == 0 && fb.laps == 3 && fb.angle == 0x4000 && fb.has_angle);
+    // DDSM115 0x74 reply: mode 2 in byte 1, temp 31, 8-bit angle, stall fault.
+    uint8_t q2[10] = {1, 2, 0, 0, 0, 0, 31, 128, 0x04, 0};
+    q2[9] = ddt_crc8(q2, 9);
+    assert(ddt_detect(q2, 1) == DDT_PROTO_115);
+    assert(ddt_parse(q2, DDT_PROTO_115, 1, DDT_CMD_QUERY, &fb) == 0 && fb.temp_c == 31 && fb.angle == 0x8000 && fb.fault == 4);
+    // DDSM210 drive reply: speed 43 (4.3 rpm), temp 30, error 0x10 (too hot).
+    uint8_t rd[10] = {1, 0x64, 0, 43, 0x12, 0x34, 100, 30, 0x10, 0};
+    rd[9] = ddt_crc8(rd, 9);
+    assert(ddt_parse(rd, DDT_PROTO_210, 1, DDT_CMD_DRIVE, &fb) == 0 && fb.speed_wire == 43 && fb.temp_c == 30 && fb.fault == 0x10);
+    assert(ddt_parse(rd, DDT_PROTO_210, 1, DDT_CMD_QUERY, &fb) == -3);
+    // Mode frames differ: DDSM210 mode in byte 2 + CRC, DDSM115 mode in byte 9.
+    ddt_build_mode(f, DDT_PROTO_210, 1, DDT210_MODE_OPEN);
+    assert(f[1] == 0xA0 && f[2] == 0 && f[9] == ddt_crc8(f, 9));
+    ddt_build_mode(f, DDT_PROTO_115, 1, DDT115_MODE_CURRENT);
     assert(f[1] == 0xA0 && f[9] == 1);
+    // Unknown reply (garbage) is not taken for either.
+    for (int i = 0; i < 10; i++) r[i] = (uint8_t)(0x50 + i);
+    assert(ddt_detect(r, 1) == DDT_PROTO_UNKNOWN);
+    assert(ddt_fault_name(DDT_PROTO_210, 1) && !ddt_fault_name(DDT_PROTO_210, 2));
 
     // MT6835: burst read command 0xA0 0x03; angle split over three bytes.
     uint8_t c[3];

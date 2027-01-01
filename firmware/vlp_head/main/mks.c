@@ -34,10 +34,17 @@ esp_err_t mks_init(void)
     esp_err_t err = uart_driver_install(UART_NUM, 1024, 0, 0, NULL, 0);
     if (err != ESP_OK) return err;
     if ((err = uart_param_config(UART_NUM, &cfg)) != ESP_OK) return err;
+#ifdef CONFIG_VLP_MOTOR_UART_TTL
+    // Motor with a plain 3.3 V serial port (no MAX3483): TX/RX crossed, no DE.
+    if ((err = uart_set_pin(UART_NUM, CONFIG_VLP_RS485_TX_GPIO, CONFIG_VLP_RS485_RX_GPIO,
+                            UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE)) != ESP_OK) return err;
+    ESP_LOGI(TAG, "motor bus: plain 3.3 V UART (no RS485 module)");
+#else
     // RTS drives DE + /RE: high while sending, low while listening.
     if ((err = uart_set_pin(UART_NUM, CONFIG_VLP_RS485_TX_GPIO, CONFIG_VLP_RS485_RX_GPIO,
                             CONFIG_VLP_RS485_DE_GPIO, UART_PIN_NO_CHANGE)) != ESP_OK) return err;
     if ((err = uart_set_mode(UART_NUM, UART_MODE_RS485_HALF_DUPLEX)) != ESP_OK) return err;
+#endif
     ESP_LOGI(TAG, "RS485 on UART%d TX=%d RX=%d DE=%d @%d", UART_NUM, CONFIG_VLP_RS485_TX_GPIO,
              CONFIG_VLP_RS485_RX_GPIO, CONFIG_VLP_RS485_DE_GPIO, CONFIG_VLP_MKS_BAUD);
     return ESP_OK;

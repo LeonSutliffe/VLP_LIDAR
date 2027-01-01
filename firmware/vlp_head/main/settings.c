@@ -155,7 +155,7 @@ void settings_get(vlp_settings_t *out)
 
 esp_err_t settings_set(const vlp_settings_t *in)
 {
-    if (in->rpm < 0.125f || in->rpm > 20.0f) return ESP_ERR_INVALID_ARG;
+    if (in->rpm < 0.1f || in->rpm > 20.0f) return ESP_ERR_INVALID_ARG;
     if (in->duration_s < SCAN_MIN_S || in->duration_s > SCAN_MAX_S) return ESP_ERR_INVALID_ARG;
     if (strlen(in->ap_pass) < 8) return ESP_ERR_INVALID_ARG;
     xSemaphoreTake(s_lock, portMAX_DELAY);

@@ -82,8 +82,11 @@ esp_err_t mks_write_config(const mks_config_t *cfg, const mks_config_t *old, cha
 // ---------- DDT brushless motor over RS485 (ddt.c) ----------
 #include "ddt_frame.h"
 esp_err_t ddt_drive(int16_t setpoint, uint8_t ramp, bool brake, ddt_feedback_t *fb, int64_t *t_mid_us, uint32_t *rtt_us);
-esp_err_t ddt_query(ddt_feedback_t *fb);
+esp_err_t ddt_query(ddt_feedback_t *fb, int64_t *t_mid_us, uint32_t *rtt_us);
 esp_err_t ddt_set_mode(uint8_t mode);
+int ddt_read_mode(void);
+ddt_proto_t ddt_find(void);                // harmless read: which protocol, UNKNOWN = none
+ddt_proto_t ddt_proto(void);
 uint32_t ddt_error_count(void);
 
 // ---------- MT6835 head encoder on SPI (mt6835.c) ----------
@@ -113,7 +116,9 @@ void motor_forget_microstep(void);         // MKS settings changed: read again
 int motor_temp_c(void);                    // DDT winding temperature, -1 unknown
 uint8_t motor_fault_bits(void);            // DDT fault byte, 0 = fine
 const char *motor_fault_text(uint8_t bits, char *out, size_t n);
-int motor_rpm_now(void);                   // DDT speed feedback
+float motor_rpm_now(void);                 // DDT speed feedback
+float motor_rpm_step(void);                // smallest RPM step the motor takes
+const char *motor_protocol(void);          // ddsm210 / ddsm115 / mks / ""
 esp_err_t motor_check(bool *stalled);      // answering? stalled/faulted?
 const char *motor_rpm_check(float rpm, char *why, size_t n);   // NULL = this RPM works
 esp_err_t motor_start(float rpm, uint8_t dir, uint8_t acc);

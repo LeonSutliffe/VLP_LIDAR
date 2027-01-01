@@ -9,6 +9,8 @@
 //   - MT6835 on SPI (mt6835.c), 21 bits per turn, if it answers;
 //   - the MKS driver's own encoder (16384 per turn);
 //   - the DDT motor's own angle (unwrapped, rough; only until the MT6835 is in).
+// Brushless protocol (DDSM210-style or DDSM115/M0602C-style) is found by a
+// harmless read, see ddt_find().
 // Only the scan task calls these.
 #include <math.h>
 #include <string.h>
@@ -30,11 +32,16 @@ static bool s_enc;                 // MT6835 answering
 static uint8_t s_enc_status;       // last MT6835 status bits
 static int s_enc_cal = -1;         // MT6835 self-calibration state, -1 unknown
 
-// DDT state
-static int16_t s_setpoint;         // what every drive frame sends (rpm, or current in free mode)
-static bool s_ddt_free;            // in current mode at 0 A (turns by hand)
-static ddt_feedback_t s_fb;        // last drive reply
-static int64_t s_fb_t;
+// DDT state (DDSM210 or DDSM115/M0602C protocol, see ddt_frame.h)
+static int16_t s_setpoint;         // speed on the wire (0.1 rpm or rpm); 0 in free mode
+static bool s_ddt_free;            // open loop / current loop at 0 (turns by hand)
+static int s_mode = -1;            // control loop last reported, -1 unknown
+static int16_t s_speed_wire;       // last speed feedback
+static int16_t s_current;          // DDSM115 only
+static uint16_t s_angle;           // last angle, 16 bits per turn
+static int64_t s_fb_t;             // when s_angle was read
+static int64_t s_speed_t;          // when s_speed_wire was read
+static uint32_t s_polls;
 static uint8_t s_fault;            // last fault byte seen
 static int s_temp_c = -1;
 
@@ -53,19 +60,29 @@ motor_kind_t motor_kind(void) { return s_kind; }
 const char *motor_name(void) { return s_kind == MOTOR_DDT ? "brushless" : s_kind == MOTOR_MKS ? "stepper" : "none"; }
 int motor_microstep(void) { return s_kind == MOTOR_MKS ? s_microstep : 0; }
 int motor_temp_c(void) { return s_kind == MOTOR_DDT ? s_temp_c : -1; }
+float motor_rpm_step(void) { return s_kind == MOTOR_DDT ? ddt_rpm_step(ddt_proto()) : 0.125f; }
+const char *motor_protocol(void)
+{
+    if (s_kind == MOTOR_MKS) return "mks";
+    if (s_kind != MOTOR_DDT) return "";
+    return ddt_proto() == DDT_PROTO_210 ? "ddsm210" : "ddsm115";
+}
 uint8_t motor_fault_bits(void) { return s_kind == MOTOR_DDT ? s_fault : 0; }
 
 const char *motor_fault_text(uint8_t f, char *out, size_t n)
 {
     out[0] = 0;
     size_t used = 0;
-    static const struct { uint8_t bit; const char *name; } names[] = {
-        {DDT_FAULT_BUS_OVERCURRENT, "overcurrent"}, {DDT_FAULT_PHASE_OVERCURRENT, "phase overcurrent"},
-        {DDT_FAULT_STALL, "stalled"}, {DDT_FAULT_OVERHEAT, "too hot"}, {DDT_FAULT_SENSOR, "sensor fault"},
-    };
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-        if (f & names[i].bit) used += snprintf(out + used, used < n ? n - used : 0, "%s%s", used ? ", " : "", names[i].name);
-    if (!used && f) snprintf(out, n, "fault 0x%02x", f);
+    for (int bit = 0; bit < 8; bit++) {
+        if (!(f & (1u << bit))) continue;
+        const char *name = ddt_fault_name(ddt_proto(), bit);
+        char other[16];
+        if (!name) {
+            snprintf(other, sizeof(other), "fault bit %d", bit);
+            name = other;
+        }
+        used += snprintf(out + used, used < n ? n - used : 0, "%s%s", used ? ", " : "", name);
+    }
     return out;
 }
 
@@ -77,16 +94,23 @@ static bool s_own_have;
 
 static void note_fb(const ddt_feedback_t *fb, int64_t t)
 {
-    s_fb = *fb;
+    if (fb->has_fault) s_fault = fb->fault;
+    if (fb->temp_c >= 0) s_temp_c = fb->temp_c;
+    if (fb->mode >= 0) s_mode = fb->mode;
+    if (fb->has_speed) {
+        s_speed_wire = fb->speed_wire;
+        s_current = fb->current;
+        s_speed_t = t;
+    }
+    if (!fb->has_angle) return;
+    s_angle = fb->angle;
     s_fb_t = t;
-    s_fault = fb->fault;
-    uint32_t a = fb->angle & (DDT_ANGLE_PER_REV - 1);
     if (s_own_have) {
-        int32_t d = (int32_t)(a - s_own_last) & (DDT_ANGLE_PER_REV - 1);
+        int32_t d = (int32_t)(fb->angle - s_own_last) & (DDT_ANGLE_PER_REV - 1);
         if (d >= DDT_ANGLE_PER_REV / 2) d -= DDT_ANGLE_PER_REV;
         s_own += d;
     }
-    s_own_last = a;
+    s_own_last = fb->angle;
     s_own_have = true;
 }
 
@@ -111,20 +135,22 @@ esp_err_t motor_own_deg(double *deg)
 // Finds out which motor is on the bus. Safe to call again while idle.
 motor_kind_t motor_probe(void)
 {
-    ddt_feedback_t fb;
-    if (ddt_query(&fb) == ESP_OK) {
+    // One harmless read tells whether a brushless motor is there, and which
+    // protocol it speaks (ddt_find). Nothing moves until that is known.
+    if (ddt_find() != DDT_PROTO_UNKNOWN) {
         if (s_kind != MOTOR_DDT) {
-            ESP_LOGI(TAG, "brushless motor answering (mode %d, %d °C, fault 0x%02x)", fb.mode, fb.temp_c, fb.fault);
             s_kind = MOTOR_DDT;
             s_have_raw = false;
+            s_own_have = false;
+            s_mode = ddt_read_mode();
+            s_ddt_free = s_mode == ddt_free_mode(ddt_proto());
+            ESP_LOGI(TAG, "brushless motor answering (%s, mode %d)", motor_protocol(), s_mode);
             // Never trust what it was doing before a restart: stand still.
             s_setpoint = 0;
-            s_ddt_free = fb.mode == DDT_MODE_CURRENT;
+            ddt_feedback_t fb;
             int64_t t;
-            if (ddt_drive(0, 0, false, &fb, &t, NULL) == ESP_OK) note_fb(&fb, t);
+            if (ddt_drive(0, CONFIG_VLP_DDT_RAMP, false, &fb, &t, NULL) == ESP_OK) note_fb(&fb, t);
         }
-        s_temp_c = fb.temp_c;
-        s_fault = fb.fault;
         return s_kind;
     }
     int ms;
@@ -215,27 +241,64 @@ static void unwrap(uint32_t raw, uint32_t cpr)
 
 static void log_motor(int64_t t)
 {
-    // REC_MOTOR body: i16 current, i16 rpm, u16 angle, u8 fault, u8 mode, i16 setpoint
+    // REC_MOTOR body: i16 current (raw, DDSM115 only), i16 speed (0.1 rpm),
+    // u16 angle (65536 per turn), u8 fault, u8 mode (0xFF unknown), i16 setpoint (0.1 rpm)
+    ddt_proto_t p = ddt_proto();
+    int16_t speed = (int16_t)lroundf(ddt_wire_to_rpm(p, s_speed_wire) * 10.0f);
+    int16_t set = (int16_t)lroundf(ddt_wire_to_rpm(p, s_setpoint) * 10.0f);
     uint8_t b[10];
-    memcpy(b, &s_fb.current, 2);
-    memcpy(b + 2, &s_fb.rpm, 2);
-    memcpy(b + 4, &s_fb.angle, 2);
-    b[6] = s_fb.fault;
-    b[7] = s_fb.mode;
-    memcpy(b + 8, &s_setpoint, 2);
+    memcpy(b, &s_current, 2);
+    memcpy(b + 2, &speed, 2);
+    memcpy(b + 4, &s_angle, 2);
+    b[6] = s_fault;
+    b[7] = s_mode < 0 ? 0xFF : (uint8_t)s_mode;
+    memcpy(b + 8, &set, 2);
     rawlog_record(t, REC_MOTOR, b, sizeof(b));
 }
 
-// DDT: sends the current setpoint (keeps it running) and keeps the reply.
+// DDT: reads the angle, fault and (now and then) the speed, re-sending the
+// speed setpoint as it goes. DDSM115: one drive frame carries all of it.
+// DDSM210: the 0x74 read has the angle (16 bits per turn, documented) and
+// the error byte; every 5th poll a drive frame adds speed + temperature.
+// t_out/rtt: timing of the read that carried the angle.
 static esp_err_t ddt_poll(bool log_it, int64_t *t_out, uint32_t *rtt)
 {
     ddt_feedback_t fb;
     int64_t t;
-    esp_err_t err = ddt_drive(s_setpoint, CONFIG_VLP_DDT_RAMP, false, &fb, &t, rtt);
-    if (err != ESP_OK) return err;
-    note_fb(&fb, t);
+    esp_err_t err;
+    if (ddt_proto() == DDT_PROTO_210) {
+        err = ddt_query(&fb, &t, rtt);
+        if (err != ESP_OK) return err;
+        note_fb(&fb, t);
+        if (s_polls++ % 5 == 0) {
+            ddt_feedback_t d;
+            int64_t td;
+            if (ddt_drive(s_setpoint, CONFIG_VLP_DDT_RAMP, false, &d, &td, NULL) == ESP_OK) {
+                d.has_angle = 0;   // position scale in this reply is undocumented; 0x74's is used
+                note_fb(&d, td);
+            }
+        }
+    } else {
+        err = ddt_drive(s_setpoint, CONFIG_VLP_DDT_RAMP, false, &fb, &t, rtt);
+        if (err != ESP_OK) return err;
+        note_fb(&fb, t);
+    }
     if (log_it) log_motor(t);
     if (t_out) *t_out = t;
+    return ESP_OK;
+}
+
+// Sends a new speed now (start / stop), then reads back.
+static esp_err_t ddt_send(int16_t setpoint)
+{
+    s_setpoint = setpoint;
+    ddt_feedback_t fb;
+    int64_t t;
+    esp_err_t err = ddt_drive(s_setpoint, CONFIG_VLP_DDT_RAMP, false, &fb, &t, NULL);
+    if (err != ESP_OK) return err;
+    if (ddt_proto() == DDT_PROTO_210) fb.has_angle = 0;
+    note_fb(&fb, t);
+    if (rawlog_active()) log_motor(t);
     return ESP_OK;
 }
 
@@ -261,7 +324,7 @@ esp_err_t headenc_read(int64_t *counts, uint32_t *dur_us, int64_t *t_us, uint8_t
     case HEADENC_DDT:
         err = ddt_poll(rawlog_active(), t_us, dur_us);
         if (err != ESP_OK) return err;
-        unwrap(s_fb.angle & (DDT_ANGLE_PER_REV - 1), DDT_ANGLE_PER_REV);
+        unwrap(s_angle, DDT_ANGLE_PER_REV);
         if (flags) *flags = 0;
         break;
     default:
@@ -287,11 +350,11 @@ esp_err_t motor_check(bool *stalled)
     if (s_kind == MOTOR_MKS) return mks_read_stall(stalled);
     if (s_kind == MOTOR_DDT) {
         ddt_feedback_t fb;
-        esp_err_t err = ddt_query(&fb);
+        int64_t t;
+        esp_err_t err = ddt_query(&fb, &t, NULL);
         if (err != ESP_OK) return err;
-        s_temp_c = fb.temp_c;
-        s_fault = fb.fault;
-        *stalled = fb.fault != 0;
+        note_fb(&fb, t);
+        *stalled = s_fault != 0;
         return ESP_OK;
     }
     return ESP_ERR_NOT_FOUND;
@@ -308,8 +371,11 @@ const char *motor_rpm_check(float rpm, char *why, size_t n)
         return NULL;
     }
     if (s_kind == MOTOR_DDT) {
-        if (rpm < 1 || rpm > DDT_MAX_RPM || fabsf(rpm - roundf(rpm)) > 0.01f) {
-            snprintf(why, n, "The brushless motor needs a whole RPM (1, 2, 3...), not %.3g", rpm);
+        ddt_proto_t p = ddt_proto();
+        float step = ddt_rpm_step(p), steps = rpm / step;
+        if (rpm < step || rpm > ddt_max_rpm(p) || fabsf(steps - roundf(steps)) > 0.01f) {
+            if (p == DDT_PROTO_115) snprintf(why, n, "This motor needs a whole RPM (1, 2, 3...), not %.3g", rpm);
+            else snprintf(why, n, "RPM must be 0.1-%.0f in steps of 0.1, not %.3g", ddt_max_rpm(p), rpm);
             return why;
         }
         return NULL;
@@ -329,13 +395,14 @@ esp_err_t motor_start(float rpm, uint8_t dir, uint8_t acc)
     }
     if (s_kind == MOTOR_DDT) {
         // Velocity is its default loop; only switch when we (or someone) left it.
-        if (s_ddt_free || (s_fb.mode >= DDT_MODE_CURRENT && s_fb.mode <= DDT_MODE_POSITION && s_fb.mode != DDT_MODE_VELOCITY)) {
-            esp_err_t err = ddt_set_mode(DDT_MODE_VELOCITY);
+        ddt_proto_t p = ddt_proto();
+        if (s_ddt_free || (s_mode >= 0 && s_mode != ddt_velocity_mode(p))) {
+            esp_err_t err = ddt_set_mode(ddt_velocity_mode(p));
             if (err != ESP_OK) return err;
             s_ddt_free = false;
+            s_mode = ddt_velocity_mode(p);
         }
-        s_setpoint = (int16_t)lroundf(rpm) * (dir ? -1 : 1);
-        return ddt_poll(rawlog_active(), NULL, NULL);
+        return ddt_send((int16_t)(ddt_rpm_to_wire(p, rpm) * (dir ? -1 : 1)));
     }
     return ESP_ERR_NOT_FOUND;
 }
@@ -343,10 +410,7 @@ esp_err_t motor_start(float rpm, uint8_t dir, uint8_t acc)
 esp_err_t motor_stop(uint8_t acc)
 {
     if (s_kind == MOTOR_MKS) return mks_stop_speed(acc);
-    if (s_kind == MOTOR_DDT) {
-        s_setpoint = 0;
-        return ddt_poll(rawlog_active(), NULL, NULL);
-    }
+    if (s_kind == MOTOR_DDT) return ddt_send(0);
     return ESP_ERR_NOT_FOUND;
 }
 
@@ -360,17 +424,18 @@ esp_err_t motor_stopped(bool *stopped)
         return err;
     }
     if (s_kind == MOTOR_DDT) {
-        if (esp_timer_get_time() - s_fb_t > 200000) {
-            esp_err_t err = ddt_poll(rawlog_active(), NULL, NULL);
+        // Fresh speed reading: the drive frame carries it in both protocols.
+        if (esp_timer_get_time() - s_speed_t > 150000) {
+            esp_err_t err = ddt_send(s_setpoint);
             if (err != ESP_OK) return err;
         }
-        *stopped = s_setpoint == 0 && s_fb.rpm == 0;
+        *stopped = s_setpoint == 0 && s_speed_wire == 0;
         return ESP_OK;
     }
     return ESP_ERR_NOT_FOUND;
 }
 
-int motor_rpm_now(void) { return s_kind == MOTOR_DDT ? s_fb.rpm : 0; }
+float motor_rpm_now(void) { return s_kind == MOTOR_DDT ? ddt_wire_to_rpm(ddt_proto(), s_speed_wire) : 0; }
 
 // Between scans: off = turns by hand (MKS: driver disabled; DDT: current
 // loop at 0 A). On = holds still again.
@@ -382,15 +447,17 @@ esp_err_t motor_set_free(bool free)
         // still at 0 rpm between scans) instead of retrying every half second.
         static int fails;
         if (free && fails >= 3) return ESP_ERR_NOT_SUPPORTED;
-        esp_err_t err = ddt_set_mode(free ? DDT_MODE_CURRENT : DDT_MODE_VELOCITY);
+        ddt_proto_t p = ddt_proto();
+        uint8_t want = free ? ddt_free_mode(p) : ddt_velocity_mode(p);
+        esp_err_t err = ddt_set_mode(want);
         if (err != ESP_OK) {
             if (free && ++fails == 3) ESP_LOGW(TAG, "mode switch not taken 3 times: motor stays held between scans");
             return err;
         }
         if (free) fails = 0;
         s_ddt_free = free;
-        s_setpoint = 0;
-        return ddt_poll(false, NULL, NULL);
+        s_mode = want;
+        return ddt_send(0);
     }
     return ESP_ERR_NOT_FOUND;
 }
@@ -416,8 +483,5 @@ void motor_heartbeat_off(void)
 void motor_emergency_stop(void)
 {
     if (s_kind == MOTOR_MKS) mks_stop_speed(0);
-    else if (s_kind == MOTOR_DDT) {
-        s_setpoint = 0;
-        ddt_poll(false, NULL, NULL);
-    }
+    else if (s_kind == MOTOR_DDT) ddt_send(0);
 }

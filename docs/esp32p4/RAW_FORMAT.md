@@ -71,7 +71,7 @@ Body by type:
 | 3 | HEADER | UTF-8 JSON | scan opened |
 | 4 | FOOTER | UTF-8 JSON | scan closed |
 | 5 | BATTERY | u32 millivolts | when read |
-| 6 | MOTOR | brushless motor feedback: i16 current (raw, 32767 = 8 A), i16 speed (rpm), u16 motor angle (raw), u8 fault bits, u8 control mode, i16 speed setpoint sent | midpoint of the RS485 request and reply |
+| 6 | MOTOR | brushless motor feedback: i16 current (raw, DDSM115-type only, else 0), i16 speed (0.1 rpm), u16 motor angle (65536 per turn), u8 fault bits, u8 control mode (0xFF unknown), i16 speed setpoint sent (0.1 rpm) | midpoint of the RS485 request and reply (the read that carried the angle) |
 
 Where the ENCODER count comes from is the HEADER's `encoder`:
 
@@ -79,7 +79,7 @@ Where the ENCODER count comes from is the HEADER's `encoder`:
 |---|---|---|
 | `mt6835` | 2,097,152 (21 bits) | MT6835 status: bit 0 overspeed, bit 1 weak magnet, bit 2 low supply |
 | `mks` | 16,384 (stepper driver's encoder; also every scan from before 2026-12-31, which has no `encoder` key) | 0 |
-| `motor` | 32,768 (brushless motor's own angle, rough: only until the MT6835 is fitted) | 0 |
+| `motor` | 65,536 (brushless motor's own angle, rough: only until the MT6835 is fitted) | 0 |
 
 The firmware applies the MT6835's direction setting before logging, so
 `encoder_sign` is always 1. MOTOR records come at about 20 Hz with the
@@ -147,7 +147,7 @@ With the MT6835 fitted, `encoder_check` compares it with the motor's own
 encoder (a check only; the point cloud uses the MT6835 alone):
 `motor_turn_deg`, `encoder_turn_deg`, `max_gap_deg` and `ratio` (motor turn
 / encoder turn, should be about 1.0; far off means the motor's angle scale
-is not the assumed 32,768 per turn). Each problem is flagged once as an
+is not what its protocol says). Each problem is flagged once as an
 EVENT warning and a footer reason, and the scan carries on: the two drift
 more than 5° apart, the gap jumps more than 2° within 50 ms, or one stands
 still for 1 s while the other turns more than 1°. The same object is written to `scan.json`.

@@ -156,11 +156,35 @@ calibrates while CAL_EN is high, and a good result is saved in the chip's
 EEPROM. Switch the scanner off and on afterwards and check the phone's status
 light no longer says "Head encoder not self-calibrated".
 
-### Brushless motor (DDT M0602C family)
+### Brushless motor (DDT "M6 112", RS485)
 
-- Power: its own supply wires to the **12 V rail** (it accepts 7.5–28 V).
-- RS485 A/B to the MAX3483 module, as for the MKS (above). Grounds together.
-- Whole RPM only (1, 2, 3...); the phone's RPM box steps by 1 when it's fitted.
+Leon's motor (label "M6 112, 3A, FOC 6S LiPo") has one 4-wire plug:
+red, black, yellow, white. The seller lists it as RS485. The DDT M0602C-112
+manual shows a different connector layout (separate power plug, signal plug
+GND / A / B / reserved) and gives no colours, so the colours below are the
+usual convention, not from a datasheet:
+
+| Wire | Goes to |
+|---|---|
+| Red | + supply: the **12 V rail** (the drill battery's 18-21 V direct also suits a 6S-rated motor; 24 V is the manual's maximum) |
+| Black | GND (supply −, and the P4 / MAX3483 GND) |
+| Yellow | MAX3483 **A** (guess) |
+| White | MAX3483 **B** (guess) |
+
+- Swapping A and B does no harm: it just won't answer. If the phone says
+  "Motor not answering", swap yellow and white.
+- To check before connecting the data wires: power only red/black, then
+  measure yellow → black and white → black with a multimeter. Most RS485
+  parts idle with A a few hundred mV above B (both somewhere around 1-4 V).
+  If either sits at 5 V or more, stop and ask before connecting it.
+- The firmware works out by itself which of the two known protocols it
+  speaks (DDSM210-style or DDSM115/M0602C-style) with one harmless read at
+  power-up; nothing moves until that is known. The phone's bottom line shows
+  "motor: brushless (DDSM210 protocol)" or "(DDSM115 protocol)".
+- RPM steps: 0.1 with the DDSM210-style protocol, whole RPM with the other.
+  The phone's RPM box follows.
+- If it ever turns out to be a 3.3 V serial port instead of RS485, tick
+  VLP_MOTOR_UART_TTL in menuconfig and wire TX/RX crossed straight to GPIO2/3.
 - It has no settings page: the phone's "Advanced: motor driver" only keeps
   the spin direction. Faults (stall, overcurrent, too hot) stop a scan and
   clear themselves after about 5 s.

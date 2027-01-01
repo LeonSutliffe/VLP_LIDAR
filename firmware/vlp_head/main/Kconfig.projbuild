@@ -56,6 +56,14 @@ menu "VLP_LIDAR"
         config VLP_MKS_ADDRESS
             int "MKS stepper: slave address"
             default 1
+        config VLP_MOTOR_UART_TTL
+            bool "Motor has a plain 3.3 V serial port, not RS485 (no MAX3483)"
+            default n
+            help
+                Only if the motor's yellow/white wires turn out to be TX/RX at
+                3.3 V rather than RS485 A/B. Then P4 GPIO2 (TX) goes to the motor's
+                RX, the motor's TX to GPIO3 (RX), and GPIO6 is unused. A 5 V TX
+                needs a divider (e.g. 10k/20k) before GPIO3.
         config VLP_DDT_ID
             int "Brushless (DDT) motor ID"
             range 1 253
@@ -65,7 +73,8 @@ menu "VLP_LIDAR"
             range 0 255
             default 100
             help
-                How gently the brushless motor changes speed. 100 = 10 ms per rpm,
+                How gently the brushless motor changes speed (both protocols use
+                0.1 ms per 1 rpm of change). 100 = 10 ms per rpm,
                 so a 4 RPM scan reaches speed in 0.04 s and the 37 RPM encoder
                 calibration in about 0.4 s.
         config VLP_ENCODER_POLL_HZ

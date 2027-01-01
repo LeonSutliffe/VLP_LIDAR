@@ -58,7 +58,7 @@ def parse(payload: bytes):
     if rtype == BATTERY:
         return rtype, struct.unpack("<I", body[:4])[0]
     if rtype == MOTOR and len(body) >= 10:
-        current, rpm, angle, fault, mode, setpoint = struct.unpack("<hhHBBh", body[:10])
-        return rtype, {"current_raw": current, "rpm": rpm, "angle_raw": angle,
-                       "fault": fault, "mode": mode, "setpoint": setpoint}
+        current, speed10, angle, fault, mode, set10 = struct.unpack("<hhHBBh", body[:10])
+        return rtype, {"current_raw": current, "rpm": speed10 / 10.0, "angle_deg": angle * 360.0 / 65536,
+                       "fault": fault, "mode": mode, "setpoint_rpm": set10 / 10.0}
     return rtype, body
